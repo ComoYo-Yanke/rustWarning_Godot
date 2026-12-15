@@ -17,11 +17,10 @@ config/icon="res://icon.svg"
 
 [autoload]
 
-SettingsManager="*res://scripts/settings_manager.gd"
-ModManager="*res://scripts/mod_manager.gd"
-BreakpointRuntimeBridge="*res://addons/breakpoint_mcp/runtime_bridge.gd"
 GameState="*res://scripts/game_state.gd"
 UnitDB="*res://scripts/unit_database.gd"
+SettingsManager="*res://scripts/settings_manager.gd"
+ModManager="*res://scripts/mod_manager.gd"
 
 [display]
 

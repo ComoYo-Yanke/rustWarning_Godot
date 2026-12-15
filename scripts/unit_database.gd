@@ -21,7 +21,11 @@ var _preview_cache: Dictionary = {}
 
 
 func _ready() -> void:
-	reload()
+	# ModManager may be listed before or after UnitDB in project autoloads.
+	if get_node_or_null("/root/ModManager") != null:
+		reload()
+	else:
+		call_deferred("reload")
 
 
 func reload() -> void:
