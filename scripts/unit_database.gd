@@ -1,0 +1,1067 @@
+extends Node
+
+## Loads per-unit INI definitions from the mod packages enabled in ModManager.
+##
+## Each unit/building is a standalone INI with [core], [graphics], [attack],
+## [turret_1], [projectile_1] and [movement] sections. No per-unit .tscn is
+## required: UnitDB creates the runtime CharacterBody2D and unit.gd builds the
+## sprites, turret, muzzle, beam and collision shape from the INI.
+##
+## Resource definitions use a [global_resource] (or [resource]) section and
+## configure the HUD name, colour and visibility.
+
+const MODS_ROOT := "res://mods"
+const UNIT_SCENE_PATH := "res://Unit.tscn"
+
+var _units: Dictionary = {}
+var _resources: Dictionary = {}
+var _overrides: Dictionary = {}
+var _texture_cache: Dictionary = {}
+var _preview_cache: Dictionary = {}
+
+
+func _ready() -> void:
+	reload()
+
+
+func reload() -> void:
+	_units.clear()
+	_resources.clear()
+	_overrides.clear()
+	_texture_cache.clear()
+	_preview_cache.clear()
+
+	var roots: Array = []
+	var mod_manager := get_node_or_null("/root/ModManager")
+	if mod_manager != null and mod_manager.has_method("get_enabled_package_paths"):
+		roots = mod_manager.get_enabled_package_paths()
+	else:
+		roots = [MODS_ROOT]
+
+	for path in roots:
+		var root_path := str(path)
+		_scan_dir(root_path, root_path)
+
+	if _units.is_empty():
+		push_error("UnitDB: no unit INI files found in enabled mod packages")
+
+
+# --- scanning ---------------------------------------------------------------
+
+func _scan_dir(path: String, package_root: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while not entry.is_empty():
+		if entry.begins_with("."):
+			entry = dir.get_next()
+			continue
+		var full_path := path.path_join(entry)
+		if dir.current_is_dir():
+			_scan_dir(full_path, package_root)
+		else:
+			var ext := entry.get_extension().to_lower()
+			if ext == "ini" or ext == "template":
+				_load_ini(full_path, package_root)
+		entry = dir.get_next()
+	dir.list_dir_end()
+
+
+func _load_ini(path: String, package_root: String) -> void:
+	var sections := _parse_ini(path)
+	if sections.is_empty():
+		return
+
+	# Named global resources such as [global_resource_population].
+	for section_name in sections.keys():
+		if str(section_name).begins_with("global_resource_"):
+			var resource_id := str(section_name).substr("global_resource_".length())
+			_register_resource(sections[section_name], path, resource_id)
+
+	var has_unit := sections.has("core")
+	if sections.has("global_resource"):
+		_register_resource(sections["global_resource"], path)
+		if not has_unit:
+			return
+	if sections.has("resource"):
+		_register_resource(sections["resource"], path)
+		if not has_unit:
+			return
+	if not has_unit:
+		return
+
+	# dont_load marks templates / test definitions that must not register.
+	if _as_bool(sections["core"].get("dont_load", false)):
+		return
+
+	sections = _resolve_copy_from(sections, path, package_root, [path])
+
+	var core: Dictionary = sections.get("core", {})
+	if _as_bool(core.get("dont_load", false)):
+		return
+
+	var unit_id := str(core.get("name", path.get_file().get_basename())).strip_edges()
+	if unit_id.is_empty():
+		unit_id = path.get_file().get_basename()
+	if _units.has(unit_id):
+		push_warning("UnitDB: duplicate unit '%s' at %s" % [unit_id, path])
+
+	var unit_record := _build_unit_record(unit_id, sections, path)
+	unit_record["ini_name"] = unit_id
+	_units[unit_id] = unit_record
+
+	# overrideAndReplace: make this definition take over one or more existing
+	# unit/building IDs (e.g. "overrideAndReplace: builder, combatEngineer").
+	# The original IDs keep being used by the map, production lists and build
+	# lists, so they now resolve to the overriding unit's data.
+	var override_targets := _split_copy_from(core.get("overrideAndReplace", ""))
+	for target_id in override_targets:
+		var target := str(target_id)
+		if target.is_empty() or target == unit_id:
+			continue
+		var override_record := unit_record.duplicate(true)
+		override_record["id"] = target
+		override_record["name"] = target
+		override_record["ini_name"] = unit_id
+		override_record["overridden_by"] = unit_id
+		_units[target] = override_record
+		_overrides[target] = unit_id
+
+
+# --- copyFrom / templates ---------------------------------------------------
+
+func _resolve_copy_from(
+	sections: Dictionary,
+	path: String,
+	package_root: String,
+	stack: Array
+) -> Dictionary:
+	var result := _copy_sections(sections)
+	if not result.has("core"):
+		return result
+
+	var core: Dictionary = result["core"]
+
+	# File-level copyFrom in [core] (e.g. copyFrom: smallSubSea_common.ini).
+	if core.has("copyFrom"):
+		for token in _split_copy_from(core["copyFrom"]):
+			var source_path := _find_copy_file(token, path, package_root)
+			if source_path.is_empty() or stack.has(source_path):
+				continue
+			var source_sections := _parse_ini(source_path)
+			if source_sections.is_empty():
+				continue
+			source_sections = _resolve_copy_from(
+				source_sections, source_path, package_root, stack + [source_path]
+			)
+			_merge_sections(result, source_sections)
+		result["core"].erase("copyFrom")
+
+	# Section-level copyFrom (e.g. [turret_2] copyFrom: 1, [projectile_2] copyFrom: sweep).
+	for section_name in result.keys():
+		if section_name == "core":
+			continue
+		var section = result[section_name]
+		if not (section is Dictionary) or not section.has("copyFrom"):
+			continue
+
+		var token := str(section["copyFrom"]).strip_edges()
+		section.erase("copyFrom")
+		if token.is_empty() or token.to_upper() == "NONE":
+			continue
+
+		var prefix := ""
+		var split_index := str(section_name).find("_")
+		if split_index > 0:
+			prefix = str(section_name).substr(0, split_index + 1)
+
+		var candidates: Array = []
+		if not prefix.is_empty():
+			candidates.append(prefix + token)
+		candidates.append(token)
+		for candidate in candidates:
+			if candidate == section_name or not result.has(candidate):
+				continue
+			if result[candidate] is Dictionary:
+				_merge_section_defaults(section, result[candidate])
+				break
+
+	return result
+
+
+func _split_copy_from(value) -> Array:
+	var text := str(value).strip_edges()
+	if text.begins_with("\"\"\"") and text.ends_with("\"\"\""):
+		text = text.substr(3, text.length() - 6)
+	var result: Array = []
+	for part in text.replace("\n", ",").split(",", false):
+		var token := part.strip_edges()
+		if token.is_empty():
+			continue
+		if token.to_upper().begins_with("ROOT:"):
+			token = token.substr(5).strip_edges()
+		if token.to_upper() == "NONE":
+			continue
+		result.append(token)
+	return result
+
+
+func _find_copy_file(token: String, current_path: String, package_root: String) -> String:
+	var normalized := token.replace("\\", "/")
+	if FileAccess.file_exists(normalized):
+		return normalized
+
+	var dir := current_path.get_base_dir()
+	for _i in range(16):
+		var candidate := dir.path_join(normalized)
+		if FileAccess.file_exists(candidate):
+			return candidate
+		if dir == package_root:
+			break
+		var parent := dir.get_base_dir()
+		if parent == dir:
+			break
+		dir = parent
+
+	var root_candidate := package_root.path_join(normalized)
+	if FileAccess.file_exists(root_candidate):
+		return root_candidate
+	return ""
+
+
+func _copy_sections(sections: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	for section_name in sections.keys():
+		var source = sections[section_name]
+		if source is Dictionary:
+			result[section_name] = source.duplicate()
+	return result
+
+
+func _merge_sections(target: Dictionary, source: Dictionary) -> void:
+	for section_name in source.keys():
+		var source_section = source[section_name]
+		if not (source_section is Dictionary):
+			continue
+		if not target.has(section_name) or not (target[section_name] is Dictionary):
+			var copy_section: Dictionary = {}
+			for key in source_section.keys():
+				if section_name == "core" and str(key).to_lower() in ["copyfrom", "dont_load", "overrideandreplace"]:
+					continue
+				copy_section[key] = source_section[key]
+			target[section_name] = copy_section
+			continue
+		var target_section: Dictionary = target[section_name]
+		for key in source_section.keys():
+			if section_name == "core" and str(key).to_lower() in ["copyfrom", "dont_load", "overrideandreplace"]:
+				continue
+			if not target_section.has(key):
+				target_section[key] = source_section[key]
+
+
+func _merge_section_defaults(target: Dictionary, source: Dictionary) -> void:
+	for key in source.keys():
+		if str(key).to_lower() == "copyfrom":
+			continue
+		if not target.has(key):
+			target[key] = source[key]
+
+
+func _parse_ini(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		push_error("UnitDB: cannot open %s" % path)
+		return {}
+
+	var sections: Dictionary = {}
+	var current := ""
+	while not file.eof_reached():
+		var line := file.get_line().strip_edges()
+		if line.is_empty() or line.begins_with("#") or line.begins_with(";"):
+			continue
+		if line.begins_with("[") and line.ends_with("]"):
+			current = line.substr(1, line.length() - 2).strip_edges()
+			if not sections.has(current):
+				sections[current] = {}
+			continue
+		if current.is_empty():
+			continue
+
+		var colon := line.find(":")
+		var equals := line.find("=")
+		var split := -1
+		if colon >= 0 and (equals < 0 or colon < equals):
+			split = colon
+		elif equals >= 0:
+			split = equals
+		if split <= 0:
+			continue
+
+		var key := line.substr(0, split).strip_edges()
+		var value := line.substr(split + 1).strip_edges()
+		if value.length() >= 2 and value.begins_with("\"") and value.ends_with("\""):
+			value = value.substr(1, value.length() - 2)
+		sections[current][key] = value
+
+	return sections
+
+
+func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> Dictionary:
+	var core: Dictionary = sections.get("core", {})
+	var graphics: Dictionary = sections.get("graphics", {})
+	var movement: Dictionary = sections.get("movement", {})
+	var attack: Dictionary = sections.get("attack", {})
+	var dir := path.get_base_dir()
+
+	var data: Dictionary = {}
+	for key in core.keys():
+		data[key] = core[key]
+
+	data["id"] = unit_id
+	data["name"] = unit_id
+	var display_name_value := str(core.get("displayName", ""))
+	if display_name_value.is_empty():
+		display_name_value = str(core.get("displayText_zh", ""))
+	if display_name_value.is_empty():
+		display_name_value = str(core.get("displayText", core.get("display_name", unit_id)))
+	data["display_name"] = display_name_value
+
+	var description_value := str(core.get("displayDescription_zh", ""))
+	if description_value.is_empty():
+		description_value = str(core.get("displayDescription", core.get("description", "")))
+	data["description"] = description_value
+
+	var cost_resources := _parse_resource_amounts(core.get("price", 0))
+	data["cost_resources"] = cost_resources
+	data["price"] = int(cost_resources.get("credits", 0.0))
+
+	data["energy_max"] = _as_float(core.get("energyMax", 0.0))
+	# Original energyRegen is per logic frame; convert to per second for this game.
+	data["energy_regen"] = _as_float(core.get("energyRegen", 0.0)) * 60.0
+	data["energy_regen_when_recharging"] = _as_float(core.get("energyRegenWhenRecharging", 0.0)) * 60.0
+	data["energy_start_pct"] = _as_float(core.get("energyStartingPercentage", 1.0))
+	data["energy_needs_full"] = _as_bool(core.get("energyNeedsToRechargeToFull", false))
+	data["energy_display_name"] = str(core.get("energyDisplayName", "能量"))
+	data["maxHp"] = _as_float(core.get("maxHp", 100.0))
+	data["mass"] = _as_float(core.get("mass", 100.0))
+	data["armour"] = _as_float(core.get("armour", 0.0))
+	data["armour_min_damage"] = _as_float(core.get("armourMinDamageToKeep", 1.0))
+	data["max_shield"] = _as_float(core.get("maxShield", 0.0))
+	data["shield_regen"] = _as_float(core.get("shieldRegen", 0.0))
+	data["start_shield_at_zero"] = _as_bool(core.get("startShieldAtZero", false))
+	data["regen_rate"] = _as_float(core.get("regenRate", core.get("selfRegenRate", 0.0)))
+	data["show_on_minimap"] = _as_bool(core.get("showOnMinimap", true))
+	data["is_unselectable"] = _as_bool(core.get("isUnselectable", false))
+	data["is_locked"] = _as_bool(core.get("isLocked", false))
+	var speed_value := _as_float(movement.get("maxSpeed", 0.0))
+	if speed_value <= 0.0 and movement.has("moveSpeed"):
+		speed_value = _as_float(movement.get("moveSpeed")) * 60.0
+	if speed_value <= 0.0:
+		speed_value = _as_float(core.get("speed", 0.0))
+	data["speed"] = speed_value
+	data["isBuilding"] = _as_bool(core.get("isBuilding", false))
+	data["isBuilder"] = _as_bool(core.get("isBuilder", false))
+	data["canAttack"] = _as_bool(core.get("canAttack", attack.get("canAttack", false)))
+	data["can_attack_land"] = _as_bool(attack.get("canAttackLandUnits", true))
+	data["can_attack_air"] = _as_bool(attack.get("canAttackFlyingUnits", false))
+	data["can_attack_water"] = _as_bool(attack.get("canAttackUnderwaterUnits", false))
+	data["canBuild"] = str(core.get("canBuild", ""))
+	var derived_build: Array = []
+	for section_name in sections.keys():
+		if not str(section_name).begins_with("canBuild_"):
+			continue
+		var build_section = sections[section_name]
+		if not (build_section is Dictionary):
+			continue
+		if _as_bool(build_section.get("isLocked", false)):
+			continue
+		for option in _split_list(build_section.get("name", "")):
+			if not derived_build.has(option):
+				derived_build.append(option)
+	data["builder_can_build"] = derived_build
+	data["footprint"] = _parse_footprint(core.get("footprint", 1))
+	data["buildRange"] = _as_float(core.get("buildRange", 300.0))
+	data["buildRate"] = _as_float(core.get("buildRate", 0.35))
+	data["buildContactRange"] = _as_float(core.get("buildContactRange", 80.0))
+	data["repairRate"] = _as_float(core.get("repairRate", 40.0))
+	data["canProduction"] = _as_bool(core.get("canProduction", false))
+	data["producesUnit"] = str(core.get("producesUnit", ""))
+	data["productionCost"] = _as_int(core.get("productionCost", 0))
+	data["productionInterval"] = _as_float(core.get("productionInterval", 2.0))
+	data["canGenerateCredits"] = _as_bool(core.get("canGenerateCredits", false))
+	data["generation_credits"] = _as_int(core.get("generation_credits", 0))
+	data["generation_delay"] = _as_float(core.get("generation_delay", 1.0))
+
+	var generated := _parse_resource_amounts(core.get("generation_resources", ""))
+	if generated.is_empty() and int(data["generation_credits"]) != 0:
+		generated["credits"] = float(data["generation_credits"])
+	if generated.has("credits"):
+		data["generation_credits"] = int(round(float(generated["credits"])))
+	if not generated.is_empty():
+		data["canGenerateCredits"] = true
+		# Original generation_resources ticks every 40 frames by default.
+		if not core.has("generation_delay"):
+			data["generation_delay"] = 40.0 / 60.0
+	data["generation_resources"] = generated
+	data["health_bar_offset_y"] = _as_float(graphics.get("healthBarOffsetY", core.get("healthBarOffsetY", 34.0)))
+	data["radius"] = _as_float(core.get("radius", 18.0))
+	data["display_radius"] = _as_float(core.get("displayRadius", data["radius"] + 8.0))
+	data["tags"] = _split_list(core.get("tags", ""))
+	data["aliases"] = _split_list(core.get("aliases", core.get("alias", "")))
+	data["builtBy"] = _split_list(core.get("builtBy", ""))
+
+	data["attack_range"] = _as_float(attack.get(
+		"attackRange", attack.get("maxAttackRange", 300.0)
+	))
+	data["attack_cooldown"] = _as_float(attack.get(
+		"attackCooldown", _as_float(attack.get("shootDelay", 60.0)) / 60.0
+	))
+	data["attack_damage"] = _as_float(attack.get("attackDamage", 10.0))
+
+	var acceleration_value := _as_float(movement.get("acceleration", -1.0))
+	if acceleration_value < 0.0:
+		acceleration_value = _as_float(movement.get("moveAccelerationSpeed", 0.16)) * 3600.0
+	var deceleration_value := _as_float(movement.get("deceleration", -1.0))
+	if deceleration_value < 0.0:
+		deceleration_value = _as_float(movement.get("moveDecelerationSpeed", 0.22)) * 3600.0
+	var turn_value := _as_float(movement.get("turnSpeed", -1.0))
+	if turn_value < 0.0:
+		turn_value = _as_float(movement.get("maxTurnSpeed", 0.1)) * 60.0
+	data["acceleration"] = acceleration_value
+	data["deceleration"] = deceleration_value
+	data["turn_speed"] = turn_value
+	data["stop_distance"] = _as_float(movement.get("stopDistance", 6.0))
+
+	data["unit_tag"] = _tag_index(data["tags"])
+
+	var actions: Array = []
+	for section_name in sections.keys():
+		if not str(section_name).begins_with("action_"):
+			continue
+		var action_section = sections[section_name]
+		if not (action_section is Dictionary):
+			continue
+		var convert_to := str(action_section.get("convertTo", "")).strip_edges()
+		if convert_to.to_upper() == "NONE":
+			convert_to = ""
+		actions.append({
+			"key": str(section_name),
+			"text": str(action_section.get("text_zh", action_section.get("text", section_name))),
+			"description": str(action_section.get(
+				"description_zh", action_section.get("description", "")
+			)),
+			"display_type": str(action_section.get("displayType", "action")),
+			"convert_to": convert_to,
+			"cost_resources": _parse_resource_amounts(action_section.get("price", "")),
+			"build_speed": _parse_duration(action_section.get("buildSpeed", "")),
+			"is_locked": _parse_action_locked(action_section),
+			"is_locked_message": str(action_section.get("isLockedMessage", "")),
+			"add_resources": _parse_resource_amounts(action_section.get("addResources", "")),
+			"spawn_units": _split_list(action_section.get("spawnUnits", "")),
+			"ai_disabled": _as_bool(action_section.get("ai_isDisabled", false)),
+		})
+	data["actions"] = actions
+
+	var local_resources: Dictionary = {}
+	for section_name in sections.keys():
+		if str(section_name).begins_with("resource_"):
+			var local_id := str(section_name).substr("resource_".length())
+			if sections[section_name] is Dictionary:
+				local_resources[local_id] = sections[section_name].duplicate()
+	data["local_resources"] = local_resources
+
+	data["__sections"] = sections
+	data["__dir"] = dir
+	return data
+
+
+func _tag_index(tags: Array) -> int:
+	for tag in tags:
+		match str(tag).to_upper():
+			"AIR", "AIRFORCE":
+				return 1
+			"WATER", "SEA", "NAVY":
+				return 2
+	return 0
+
+
+func _register_resource(section: Dictionary, path: String, id_override: String = "") -> void:
+	var resource_id := id_override.strip_edges()
+	if resource_id.is_empty():
+		resource_id = str(section.get("name", path.get_file().get_basename())).strip_edges()
+	if resource_id.is_empty():
+		resource_id = path.get_file().get_basename()
+
+	var new_priority := _as_float(section.get("priority", 0.0))
+	if _resources.has(resource_id):
+		var existing_priority := float(_resources[resource_id].get("priority", 0.0))
+		if new_priority < existing_priority:
+			return
+
+	_resources[resource_id] = {
+		"id": resource_id,
+		"display_name": str(section.get("displayName", resource_id)),
+		"display_name_short": str(section.get("displayNameShort", section.get("displayName", resource_id))),
+		"display_color": _parse_color(section.get("displayColor", "#59F2B8"), Color(0.35, 0.95, 0.72)),
+		"hidden": _as_bool(section.get("hidden", false)),
+		"display_when_zero": _as_bool(section.get("displayWhenZero", false)),
+		"display_rounded_down": _as_bool(section.get("displayRoundedDown", false)),
+		"priority": _as_float(section.get("priority", 0.0)),
+	}
+
+
+# --- unit getters -----------------------------------------------------------
+
+func get_unit_ids() -> Array:
+	return _units.keys()
+
+
+func get_overrides() -> Dictionary:
+	return _overrides.duplicate()
+
+
+func has_unit(unit_id: String) -> bool:
+	return _units.has(unit_id)
+
+
+func get_data(unit_id: String) -> Dictionary:
+	return _units.get(unit_id, {}).duplicate(true)
+
+
+func get_price(unit_id: String) -> int:
+	return int(get_data(unit_id).get("price", 0))
+
+
+func get_cost_resources(unit_id: String) -> Dictionary:
+	var data: Dictionary = _units.get(unit_id, {})
+	var cost = data.get("cost_resources", {})
+	if cost is Dictionary and not cost.is_empty():
+		return cost.duplicate()
+	var price := int(data.get("price", 0))
+	return {"credits": float(price)} if price > 0 else {}
+
+
+func get_generation_resources(unit_id: String) -> Dictionary:
+	var data: Dictionary = _units.get(unit_id, {})
+	var generated = data.get("generation_resources", {})
+	return generated.duplicate() if generated is Dictionary else {}
+
+
+func get_display_name(unit_id: String) -> String:
+	var data: Dictionary = _units.get(unit_id, {})
+	return str(data.get("display_name", unit_id))
+
+
+func get_tags(unit_id: String) -> Array:
+	return get_data(unit_id).get("tags", []).duplicate()
+
+
+func get_aliases(unit_id: String) -> Array:
+	return get_data(unit_id).get("aliases", []).duplicate()
+
+
+func get_build_options(unit_id: String) -> Array:
+	var data: Dictionary = _units.get(unit_id, {})
+	var raw = data.get("canBuild", "")
+	var options: Array = []
+	if raw is Array:
+		options = raw.duplicate()
+	else:
+		for part in str(raw).split(",", false):
+			var trimmed := part.strip_edges()
+			if not trimmed.is_empty():
+				options.append(trimmed)
+
+	if options.is_empty():
+		var derived = data.get("builder_can_build", [])
+		if derived is Array:
+			options = derived.duplicate()
+
+	var result: Array = []
+	for option in options:
+		var option_id := str(option)
+		if is_locked(option_id) or not _units.has(option_id):
+			continue
+		if not result.has(option_id):
+			result.append(option_id)
+	return result
+
+
+func is_locked(unit_id: String) -> bool:
+	return bool(_units.get(unit_id, {}).get("is_locked", false))
+
+
+func get_production_options(unit_id: String) -> Array:
+	var data: Dictionary = _units.get(unit_id, {})
+	var raw = data.get("producesUnit", "")
+	var result: Array = []
+	if raw is Array:
+		for value in raw:
+			var text := str(value).strip_edges()
+			if not text.is_empty() and not result.has(text):
+				result.append(text)
+	else:
+		for part in str(raw).split(",", false):
+			var trimmed := part.strip_edges()
+			if not trimmed.is_empty() and not result.has(trimmed):
+				result.append(trimmed)
+
+	# Original factories/bases define what they produce through [canBuild_*]
+	# sections instead of producesUnit. Use those as production options too.
+	if result.is_empty() and bool(data.get("isBuilding", false)) \
+		and not bool(data.get("isBuilder", false)):
+		var derived = data.get("builder_can_build", [])
+		if derived is Array:
+			for value in derived:
+				var option := str(value)
+				if not option.is_empty() and not result.has(option):
+					result.append(option)
+
+	var filtered: Array = []
+	for option in result:
+		var option_id := str(option)
+		if not _units.has(option_id) or is_locked(option_id):
+			continue
+		if not filtered.has(option_id):
+			filtered.append(option_id)
+	return filtered
+
+
+func get_actions(unit_id: String) -> Array:
+	var data: Dictionary = _units.get(unit_id, {})
+	var actions = data.get("actions", [])
+	return actions.duplicate(true) if actions is Array else []
+
+
+func get_action(unit_id: String, action_key: String) -> Dictionary:
+	for action in get_actions(unit_id):
+		if action is Dictionary and str(action.get("key", "")) == action_key:
+			return action
+	return {}
+
+
+func get_production_unit(unit_id: String) -> String:
+	var options := get_production_options(unit_id)
+	return str(options[0]) if not options.is_empty() else ""
+
+
+func get_movement(unit_id: String) -> Dictionary:
+	var data: Dictionary = _units.get(unit_id, {})
+	if data.is_empty():
+		return {}
+	return {
+		"max_speed": float(data.get("speed", 0.0)),
+		"acceleration": float(data.get("acceleration", 600.0)),
+		"deceleration": float(data.get("deceleration", 800.0)),
+		"turn_speed": float(data.get("turn_speed", 6.0)),
+		"stop_distance": float(data.get("stop_distance", 6.0)),
+	}
+
+
+func get_graphics(unit_id: String) -> Dictionary:
+	var data: Dictionary = _units.get(unit_id, {})
+	if data.is_empty():
+		return {}
+	var sections: Dictionary = data.get("__sections", {})
+	var graphics: Dictionary = sections.get("graphics", {})
+	var turret: Dictionary = sections.get("turret_1", sections.get("turret", {}))
+	var dir := str(data.get("__dir", ""))
+
+	var frames := _as_int(graphics.get("total_frames", graphics.get("totalFrames", 1)))
+	var muzzle_x := _as_float(graphics.get("muzzleOffsetX", turret.get("muzzleOffsetX", 0.0)))
+	var muzzle_y := _as_float(graphics.get("muzzleOffsetY", turret.get("muzzleOffsetY", -20.0)))
+
+	return {
+		"image": _resolve_path(dir, graphics.get("image", "")),
+		"image_scale": _as_float(graphics.get("imageScale", 1.0)),
+		"frames": maxi(frames, 1),
+		"frame": _as_int(graphics.get("frame", 0)),
+		"anim_start": _as_int(graphics.get("animation_moving_start", 0)),
+		"anim_end": _as_int(graphics.get("animation_moving_end", maxi(frames - 1, 0))),
+		"anim_speed": _as_float(graphics.get("animation_moving_speed", 8.0)),
+		"offset": Vector2(
+			_as_float(graphics.get("offsetX", 0.0)),
+			_as_float(graphics.get("offsetY", 0.0))
+		),
+		"image_top": _resolve_path(dir, graphics.get("image_top", graphics.get("imageTop", ""))),
+		"top_scale": _as_float(graphics.get("topImageScale", 1.0)),
+		"top_offset": Vector2(
+			_as_float(graphics.get("topOffsetX", 0.0)),
+			_as_float(graphics.get("topOffsetY", 0.0))
+		),
+		"image_turret": _resolve_path(dir, graphics.get("image_turret", graphics.get("imageTurret", ""))),
+		"turret_scale": _as_float(graphics.get("turretImageScale", 1.0)),
+		"turret_offset": Vector2(
+			_as_float(graphics.get("turretOffsetX", turret.get("x", 0.0))),
+			_as_float(graphics.get("turretOffsetY", turret.get("y", 0.0)))
+		),
+		"muzzle_offset": Vector2(muzzle_x, muzzle_y),
+		"radius": float(data.get("radius", 18.0)),
+		"health_bar_offset_y": float(data.get("health_bar_offset_y", 34.0)),
+		"build_beam": _resolve_path(dir, graphics.get("buildBeam", "")),
+		"build_beam_color": _parse_color(graphics.get("buildBeamColor", "#66FFCCCC"), Color(0.4, 1.0, 0.8, 0.8)),
+		"build_beam_width": _as_float(graphics.get("buildBeamWidth", 6.0)),
+	}
+
+
+func get_turret(unit_id: String) -> Dictionary:
+	var data: Dictionary = _units.get(unit_id, {})
+	if data.is_empty():
+		return {}
+	var sections: Dictionary = data.get("__sections", {})
+	var attack: Dictionary = sections.get("attack", {})
+	var turret: Dictionary = sections.get("turret_1", sections.get("turret", {}))
+	var projectile: Dictionary = sections.get("projectile_1", sections.get("projectile", {}))
+	var dir := str(data.get("__dir", ""))
+
+	var flight_speed := _as_float(projectile.get("flightSpeed", 0.0))
+	if flight_speed <= 0.0:
+		# Original INI uses per-frame speed; 60 logic frames per second.
+		flight_speed = _as_float(projectile.get("speed", 15.0)) * 60.0
+
+	var lifetime := _as_float(projectile.get("lifetime", -1.0))
+	if lifetime < 0.0:
+		if projectile.has("life"):
+			lifetime = _as_float(projectile.get("life")) / 60.0
+		else:
+			lifetime = 2.0
+
+	var fire_interval := _as_float(turret.get("fireInterval", -1.0))
+	if fire_interval < 0.0:
+		if attack.has("shootDelay"):
+			fire_interval = _as_float(attack.get("shootDelay")) / 60.0
+		else:
+			fire_interval = _as_float(attack.get("attackCooldown", 1.0))
+
+	var attack_range := _as_float(turret.get("attackRange", -1.0))
+	if attack_range < 0.0:
+		attack_range = _as_float(attack.get(
+			"attackRange", attack.get("maxAttackRange", 300.0)
+		))
+
+	var projectile_data := {
+		"flight_speed": flight_speed,
+		"damage": _as_float(projectile.get("damage", attack.get("attackDamage", 10.0))),
+		"lifetime": lifetime,
+		"explode_on_expire": _as_bool(
+			projectile.get("explodeOnExpire", projectile.get("explodeOnEndOfLife", false))
+		),
+		"direct_damage": _as_float(
+			projectile.get("directDamage", attack.get("attackDamage", 10.0))
+		),
+		"area_damage": _as_float(projectile.get("areaDamage", 0.0)),
+		"area_radius": _as_float(projectile.get("areaRadius", 0.0)),
+		"homing": _as_bool(projectile.get("homing", true)),
+		"trail_frequency": _as_float(projectile.get("trailFrequency", 18.0)),
+		"image": _resolve_path(dir, projectile.get("image", "")),
+		"image_scale": _as_float(projectile.get("imageScale", 1.0)),
+	}
+
+	return {
+		"rotation_speed": _as_float(turret.get(
+			"rotationSpeed", attack.get("turretTurnSpeed", 4.0)
+		)),
+		"fire_interval": fire_interval,
+		"attack_range": attack_range,
+		"angle_limited": _as_bool(turret.get("angleLimited", false)),
+		"min_angle_deg": _as_float(turret.get("minAngle", -180.0)),
+		"max_angle_deg": _as_float(turret.get("maxAngle", 180.0)),
+		"warmup_time": _as_float(turret.get("warmupTime", 0.15)),
+		"recoil_max_distance": _as_float(turret.get("recoilMaxDistance", 0.0)),
+		"recoil_back_speed": _as_float(turret.get("recoilBackSpeed", 80.0)),
+		"recoil_recover_speed": _as_float(turret.get("recoilRecoverSpeed", 50.0)),
+		"shoot_sound": _resolve_path(dir, turret.get("shootSound", turret.get("shoot_sound", ""))),
+		"energy_usage": _as_float(turret.get("energyUsage", attack.get("energyUsage", 0.0))),
+		"resource_usage": _parse_resource_amounts(
+			turret.get("resourceUsage", attack.get("resourceUsage", ""))
+		),
+		"projectile": projectile_data,
+	}
+
+
+func get_projectile_image(unit_id: String) -> Texture2D:
+	var turret := get_turret(unit_id)
+	var projectile: Dictionary = turret.get("projectile", {})
+	return get_texture(str(projectile.get("image", "")))
+
+
+func get_texture(path: String) -> Texture2D:
+	if path.is_empty():
+		return null
+	if _texture_cache.has(path):
+		return _texture_cache[path]
+
+	var texture: Texture2D = null
+	if path.begins_with("res://") and ResourceLoader.exists(path):
+		texture = load(path) as Texture2D
+	else:
+		var full_path := path
+		if path.begins_with("res://") or path.begins_with("user://"):
+			full_path = ProjectSettings.globalize_path(path)
+		var image := Image.load_from_file(full_path)
+		if image != null:
+			texture = ImageTexture.create_from_image(image)
+
+	if texture == null:
+		push_error("UnitDB: missing texture %s" % path)
+	_texture_cache[path] = texture
+	return texture
+
+
+func get_audio(path: String) -> AudioStream:
+	if path.is_empty():
+		return null
+	if ResourceLoader.exists(path):
+		var stream := load(path)
+		if stream is AudioStream:
+			return stream
+		return null
+
+	var full_path := path
+	if path.begins_with("res://") or path.begins_with("user://"):
+		full_path = ProjectSettings.globalize_path(path)
+
+	match path.get_extension().to_lower():
+		"ogg":
+			return AudioStreamOggVorbis.load_from_file(full_path)
+		"wav":
+			return AudioStreamWAV.load_from_file(full_path)
+	return null
+
+
+func get_preview_texture(unit_id: String) -> Texture2D:
+	if _preview_cache.has(unit_id):
+		return _preview_cache[unit_id]
+
+	var graphics := get_graphics(unit_id)
+	var texture := get_texture(str(graphics.get("image", "")))
+	if texture == null:
+		return null
+	var frames := maxi(int(graphics.get("frames", 1)), 1)
+	if frames > 1:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = texture
+		atlas.region = Rect2(
+			0.0,
+			0.0,
+			float(texture.get_width()) / float(frames),
+			float(texture.get_height())
+		)
+		texture = atlas
+	_preview_cache[unit_id] = texture
+	return texture
+
+
+func get_preview_visual(unit_id: String) -> Dictionary:
+	var graphics := get_graphics(unit_id)
+	if graphics.is_empty():
+		return {}
+	return {
+		"texture": get_texture(str(graphics.get("image", ""))),
+		"hframes": maxi(int(graphics.get("frames", 1)), 1),
+		"frame": int(graphics.get("frame", 0)),
+		"scale": Vector2.ONE * float(graphics.get("image_scale", 1.0)),
+		"offset": graphics.get("offset", Vector2.ZERO),
+		"top_texture": get_texture(str(graphics.get("image_top", ""))),
+		"top_scale": Vector2.ONE * float(graphics.get("top_scale", 1.0)),
+		"top_offset": graphics.get("top_offset", Vector2.ZERO),
+	}
+
+
+# --- resources --------------------------------------------------------------
+
+func get_resource_ids() -> Array:
+	return _resources.keys()
+
+
+func get_resource(resource_id: String) -> Dictionary:
+	return _resources.get(resource_id, {}).duplicate()
+
+
+# --- runtime construction ---------------------------------------------------
+
+## Creates the bare runtime node for a unit. unit.gd builds all child visuals
+## and the collision shape from the INI when the node enters the tree.
+func create_unit_node(unit_id: String) -> CharacterBody2D:
+	if not _units.has(unit_id):
+		push_error("UnitDB: unknown unit '%s'" % unit_id)
+		return null
+
+	# Every unit and building shares the single generic Unit.tscn template.
+	# Its INI supplies all visuals, collision and behaviour at runtime.
+	var node: CharacterBody2D = null
+	var scene := load(UNIT_SCENE_PATH) as PackedScene
+	if scene != null:
+		node = scene.instantiate() as CharacterBody2D
+
+	if node == null:
+		var script := load("res://scripts/unit.gd") as Script
+		if script == null:
+			push_error("UnitDB: cannot load %s or unit.gd" % UNIT_SCENE_PATH)
+			return null
+		node = CharacterBody2D.new()
+		node.set_script(script)
+
+	node.set("unit_id", unit_id)
+	node.motion_mode = CharacterBody2D.MOTION_MODE_FLOATING
+	node.collision_layer = 2
+	node.collision_mask = 2
+	return node
+
+
+# --- helpers ----------------------------------------------------------------
+
+func _parse_footprint(value) -> int:
+	var parts := _split_list(str(value))
+	if parts.size() == 4:
+		var left := int(parts[0])
+		var top := int(parts[1])
+		var right := int(parts[2])
+		var bottom := int(parts[3])
+		return maxi(maxi(right - left + 1, bottom - top + 1), 1)
+	return maxi(_as_int(value), 1)
+
+
+func _split_list(value) -> Array:
+	var result: Array = []
+	for part in str(value).split(",", false):
+		var trimmed := part.strip_edges()
+		if not trimmed.is_empty():
+			result.append(trimmed)
+	return result
+
+
+## Parses "credits=3, gold=20" style resource amounts.
+func _parse_resource_amounts(value) -> Dictionary:
+	var result: Dictionary = {}
+	for part in str(value).split(",", false):
+		var text := part.strip_edges()
+		if text.is_empty():
+			continue
+		var split := text.find("=")
+		if split <= 0:
+			# Bare number is the default credits amount.
+			if text.is_valid_float():
+				result["credits"] = float(text)
+			continue
+		var key := text.substr(0, split).strip_edges().to_lower()
+		var amount := text.substr(split + 1).strip_edges()
+		if key.is_empty() or not amount.is_valid_float():
+			continue
+		result[key] = float(amount)
+	return result
+
+
+func _parse_duration(value) -> float:
+	var text := str(value).strip_edges().to_lower()
+	if text.is_empty():
+		return 0.0
+	if text.ends_with("s"):
+		text = text.substr(0, text.length() - 1).strip_edges()
+		return float(text) if text.is_valid_float() else 0.0
+	if text.is_valid_float():
+		var number := float(text)
+		if number > 0.0 and number < 1.0:
+			# Legacy per-frame build speed -> seconds.
+			return 1.0 / (60.0 * number)
+		return number
+	return 0.0
+
+
+func _parse_action_locked(section: Dictionary) -> bool:
+	if not section.has("isLocked"):
+		return false
+	var text := str(section.get("isLocked", "")).strip_edges().to_lower()
+	if text in ["true", "1", "yes"]:
+		return true
+	# Complex "if ..." conditions are not evaluated; treat as unlocked.
+	return false
+
+
+func _parse_price(value) -> int:
+	if value is int:
+		return value
+	if value is float:
+		return int(value)
+	var text := str(value).strip_edges()
+	if text.is_empty():
+		return 0
+	for part in text.split(",", false):
+		var item := part.strip_edges()
+		if item.is_empty():
+			continue
+		var equals := item.find("=")
+		if equals > 0:
+			var key := item.substr(0, equals).strip_edges().to_lower()
+			var amount := item.substr(equals + 1).strip_edges()
+			if key == "credits" and amount.is_valid_float():
+				return int(float(amount))
+			continue
+		if item.is_valid_float():
+			return int(float(item))
+	return 0
+
+
+func _as_bool(value) -> bool:
+	if value is bool:
+		return value
+	return str(value).strip_edges().to_lower() in ["true", "1", "yes", "on"]
+
+
+func _as_int(value) -> int:
+	if value is int:
+		return value
+	if value is float:
+		return int(value)
+	var text := str(value).strip_edges()
+	if text.is_valid_float():
+		return int(float(text))
+	return 0
+
+
+func _as_float(value) -> float:
+	if value is float:
+		return value
+	if value is int:
+		return float(value)
+	var text := str(value).strip_edges()
+	if text.is_valid_float():
+		return float(text)
+	return 0.0
+
+
+func _parse_color(value, fallback: Color) -> Color:
+	var text := str(value).strip_edges()
+	if text.is_empty():
+		return fallback
+	if text.begins_with("#"):
+		text = text.substr(1)
+	if text.is_valid_hex_number():
+		return Color.from_string(text, fallback)
+	return fallback
+
+
+func _resolve_path(base_dir: String, value) -> String:
+	var text := str(value).strip_edges()
+	if text.is_empty() or text.to_upper() == "NONE":
+		return ""
+	var upper := text.to_upper()
+	if upper.begins_with("CUSTOM:"):
+		return ""
+	if upper.begins_with("SHARED:"):
+		var shared_name := text.substr("SHARED:".length()).strip_edges()
+		var shared_path := "res://assets/units/shared/" + shared_name
+		if FileAccess.file_exists(shared_path):
+			return shared_path
+		var local_shared := base_dir.path_join(shared_name)
+		if FileAccess.file_exists(local_shared):
+			return local_shared
+		return shared_path
+	if text.begins_with("res://") or text.begins_with("user://"):
+		return text
+	if text.is_absolute_path():
+		return text
+	return base_dir.path_join(text)

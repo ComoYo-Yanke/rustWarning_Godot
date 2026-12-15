@@ -1,0 +1,53 @@
+# Godot 4+
+.godot/
+/android/
+
+# Godot editor / export configuration
+export.cfg
+export_presets.cfg
+
+# Exported builds
+/build/
+/dist/
+/out/
+*.pck
+
+# .NET / Mono (Godot C#)
+.mono/
+data_*/
+mono_crash.*.json
+bin/
+obj/
+*.sln
+*.csproj
+
+# Python tooling (tools/generate_mods_md.py)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary files and logs
+*.log
+*.tmp
+~$*
+
+/assets
+/addons
+未定计划1.0alpha/
+.claude/
+代码**.**
+**.import
+**.uid
+.cache
