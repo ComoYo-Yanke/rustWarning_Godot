@@ -1,23 +1,8 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=10 format=3]
 
 [ext_resource type="Script" path="res://scripts/hud.gd" id="1_hud"]
 [ext_resource type="Script" path="res://scripts/selection_overlay.gd" id="2_selection"]
 [ext_resource type="Script" path="res://scripts/minimap.gd" id="3_minimap"]
-[ext_resource type="Texture2D" path="res://assets/gui/panel2.png" id="4_panel"]
-[ext_resource type="Texture2D" path="res://assets/units/resource_deposits/creditsCrate.png" id="5_crate"]
-[ext_resource type="PackedScene" path="res://ActionTile.tscn" id="6_action_tile"]
-
-[sub_resource type="StyleBoxTexture" id="StyleBoxTexture_panel"]
-content_margin_left = 16.0
-content_margin_top = 14.0
-content_margin_right = 16.0
-content_margin_bottom = 14.0
-texture = ExtResource("4_panel")
-modulate_color = Color(1, 1, 1, 0.82)
-texture_margin_left = 22.0
-texture_margin_top = 22.0
-texture_margin_right = 22.0
-texture_margin_bottom = 22.0
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_btn_normal"]
 content_margin_left = 12.0
@@ -96,10 +81,10 @@ corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_attr_bg"]
-content_margin_left = 8.0
-content_margin_top = 6.0
-content_margin_right = 8.0
-content_margin_bottom = 6.0
+content_margin_left = 6.0
+content_margin_top = 4.0
+content_margin_right = 6.0
+content_margin_bottom = 4.0
 bg_color = Color(0.015, 0.03, 0.04, 0.5)
 border_width_left = 1
 border_width_top = 1
@@ -135,98 +120,100 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
-[node name="ResourcesPanel" type="PanelContainer" parent="UIRoot"]
+[node name="TopLeftBar" type="HBoxContainer" parent="UIRoot"]
 layout_mode = 1
 anchors_preset = 0
-offset_left = 24.0
-offset_top = 24.0
-offset_right = 304.0
-offset_bottom = 132.0
-theme_override_styles/panel = SubResource("StyleBoxTexture_panel")
-
-[node name="VBox" type="VBoxContainer" parent="UIRoot/ResourcesPanel"]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="FundsRow" type="HBoxContainer" parent="UIRoot/ResourcesPanel/VBox"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="FundsIcon" type="TextureRect" parent="UIRoot/ResourcesPanel/VBox/FundsRow"]
-custom_minimum_size = Vector2(22, 22)
-layout_mode = 2
-texture_filter = 1
-texture = ExtResource("5_crate")
-expand_mode = 1
-stretch_mode = 5
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 200.0
+offset_bottom = 40.0
 mouse_filter = 2
+theme_override_constants/separation = 6
 
-[node name="FundsCaption" type="Label" parent="UIRoot/ResourcesPanel/VBox/FundsRow"]
+[node name="BackButton" type="Button" parent="UIRoot/TopLeftBar"]
 unique_name_in_owner = true
-layout_mode = 2
-theme_override_colors/font_color = Color(0.6, 0.7, 0.7, 1)
-theme_override_font_sizes/font_size = 14
-text = "资金"
-
-[node name="Spacer" type="Control" parent="UIRoot/ResourcesPanel/VBox/FundsRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-mouse_filter = 2
-
-[node name="FundsLabel" type="Label" parent="UIRoot/ResourcesPanel/VBox/FundsRow"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_colors/font_color = Color(0.35, 0.95, 0.72, 1)
-theme_override_font_sizes/font_size = 26
-text = "$500"
-horizontal_alignment = 2
-
-[node name="ActionsRow" type="HBoxContainer" parent="UIRoot/ResourcesPanel/VBox"]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="BackButton" type="Button" parent="UIRoot/ResourcesPanel/VBox/ActionsRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 30)
+custom_minimum_size = Vector2(0, 26)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.75, 0.9, 0.85, 1)
 theme_override_colors/font_hover_color = Color(1, 1, 1, 1)
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 12
 theme_override_styles/normal = SubResource("StyleBoxFlat_btn_normal")
 theme_override_styles/hover = SubResource("StyleBoxFlat_btn_hover")
 theme_override_styles/pressed = SubResource("StyleBoxFlat_btn_pressed")
 theme_override_styles/focus = SubResource("StyleBoxFlat_btn_focus")
 text = "返回大厅"
 
-[node name="Spacer" type="Control" parent="UIRoot/ResourcesPanel/VBox/ActionsRow"]
+[node name="EscHint" type="Label" parent="UIRoot/TopLeftBar"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_override_colors/font_color = Color(0.45, 0.55, 0.56, 1)
+theme_override_font_sizes/font_size = 11
+text = "ESC"
+
+[node name="ResourceBar" type="VBoxContainer" parent="UIRoot"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -400.0
+offset_top = 10.0
+offset_right = -240.0
+offset_bottom = 10.0
+grow_horizontal = 0
+grow_vertical = 1
+mouse_filter = 2
+theme_override_constants/separation = 1
+
+[node name="FundsRow" type="HBoxContainer" parent="UIRoot/ResourceBar"]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-mouse_filter = 2
+theme_override_constants/separation = 6
+alignment = 2
 
-[node name="EscHint" type="Label" parent="UIRoot/ResourcesPanel/VBox/ActionsRow"]
+[node name="FundsCaption" type="Label" parent="UIRoot/ResourceBar/FundsRow"]
+unique_name_in_owner = true
 layout_mode = 2
-theme_override_colors/font_color = Color(0.45, 0.55, 0.56, 1)
+theme_override_colors/font_color = Color(0.35, 0.95, 0.72, 1)
 theme_override_font_sizes/font_size = 12
-text = "ESC"
+text = "资金"
+vertical_alignment = 1
+
+[node name="FundsLabel" type="Label" parent="UIRoot/ResourceBar/FundsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.35, 0.95, 0.72, 1)
+theme_override_font_sizes/font_size = 13
+text = "500 (+0)"
+vertical_alignment = 1
+
+[node name="ExtraResourcesList" type="VBoxContainer" parent="UIRoot/ResourceBar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 1
 
 [node name="StatusPanel" type="PanelContainer" parent="UIRoot"]
 layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -180.0
-offset_top = 24.0
-offset_right = 180.0
-offset_bottom = 60.0
-grow_horizontal = 2
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -606.0
+offset_top = -48.0
+offset_right = -246.0
+offset_bottom = -20.0
+grow_horizontal = 0
+grow_vertical = 0
 theme_override_styles/panel = SubResource("StyleBoxFlat_bar")
 
 [node name="StatusLabel" type="Label" parent="UIRoot/StatusPanel"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.78, 0.88, 0.85, 1)
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 12
 text = "等待指令"
 horizontal_alignment = 1
 mouse_filter = 2
@@ -236,20 +223,22 @@ layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -224.0
-offset_top = 16.0
-offset_right = -24.0
-offset_bottom = 704.0
+anchor_bottom = 1.0
+offset_left = -240.0
+offset_top = 10.0
+offset_right = -10.0
+offset_bottom = -10.0
 grow_horizontal = 0
+grow_vertical = 2
 mouse_filter = 2
-theme_override_constants/separation = 6
+theme_override_constants/separation = 4
 
 [node name="Minimap" type="Control" parent="UIRoot/RightDock"]
 unique_name_in_owner = true
-modulate = Color(1, 1, 1, 0.8)
+modulate = Color(1, 1, 1, 0.9)
 clip_contents = true
 texture_filter = 1
-custom_minimum_size = Vector2(200, 200)
+custom_minimum_size = Vector2(0, 136)
 layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 0
@@ -264,103 +253,87 @@ theme_override_styles/panel = SubResource("StyleBoxFlat_attr_bg")
 
 [node name="VBox" type="VBoxContainer" parent="UIRoot/RightDock/UnitInfoPanel"]
 layout_mode = 2
-theme_override_constants/separation = 4
+theme_override_constants/separation = 3
 
 [node name="UnitNameLabel" type="Label" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.9, 0.96, 0.94, 1)
-theme_override_font_sizes/font_size = 16
+theme_override_font_sizes/font_size = 14
 text = "坦克"
 
-[node name="Stats" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
+[node name="InfoScroll" type="ScrollContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
-theme_override_constants/h_separation = 8
-theme_override_constants/v_separation = 1
+horizontal_scroll_mode = 0
+vertical_scroll_mode = 1
+
+[node name="ScrollContent" type="VBoxContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="Stats" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 6
+theme_override_constants/v_separation = 0
 columns = 2
 
-[node name="SelectionTypesPanel" type="VBoxContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
+[node name="SelectionTypesPanel" type="VBoxContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent"]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
 theme_override_constants/separation = 4
 
-[node name="Title" type="Label" parent="UIRoot/RightDock/UnitInfoPanel/VBox/SelectionTypesPanel"]
+[node name="Title" type="Label" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent/SelectionTypesPanel"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.52, 0.64, 0.64, 1)
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 10
 text = "编队构成"
 
-[node name="SelectionTypesGrid" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/SelectionTypesPanel"]
+[node name="SelectionTypesGrid" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent/SelectionTypesPanel"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/h_separation = 4
 theme_override_constants/v_separation = 4
 columns = 2
 
-[node name="DescriptionLabel" type="Label" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
+[node name="DescriptionLabel" type="Label" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent"]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
 theme_override_colors/font_color = Color(0.62, 0.72, 0.7, 1)
-theme_override_font_sizes/font_size = 11
+theme_override_font_sizes/font_size = 10
 autowrap_mode = 2
 
-[node name="Actions" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox"]
+[node name="Actions" type="GridContainer" parent="UIRoot/RightDock/UnitInfoPanel/VBox/InfoScroll/ScrollContent"]
+unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_constants/h_separation = 4
 theme_override_constants/v_separation = 4
 columns = 2
-
-[node name="ActionTile1" parent="UIRoot/RightDock/UnitInfoPanel/VBox/Actions" instance=ExtResource("6_action_tile")]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-
-[node name="ActionTile2" parent="UIRoot/RightDock/UnitInfoPanel/VBox/Actions" instance=ExtResource("6_action_tile")]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-
-[node name="ActionTile3" parent="UIRoot/RightDock/UnitInfoPanel/VBox/Actions" instance=ExtResource("6_action_tile")]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
 
 [node name="HintPanel" type="PanelContainer" parent="UIRoot"]
 layout_mode = 1
 anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
-offset_left = 24.0
-offset_top = -56.0
-offset_right = 620.0
-offset_bottom = -24.0
+offset_left = 16.0
+offset_top = -48.0
+offset_right = 372.0
+offset_bottom = -20.0
 grow_vertical = 0
 theme_override_styles/panel = SubResource("StyleBoxFlat_bar")
 
 [node name="Hint" type="Label" parent="UIRoot/HintPanel"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.55, 0.66, 0.66, 1)
-theme_override_font_sizes/font_size = 13
-text = "左键点选/框选 · 右键移动/攻击 · 滚轮缩放 · 小地图点击跳转"
+theme_override_font_sizes/font_size = 11
+text = "左键点选/框选 · 右键移动/攻击 · 滚轮缩放 · 小地图跳转"
 horizontal_alignment = 1
 mouse_filter = 2
-[node name="ExtraResourcesPanel" type="PanelContainer" parent="UIRoot"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 0
-offset_left = 24.0
-offset_top = 140.0
-offset_right = 304.0
-offset_bottom = 140.0
-theme_override_styles/panel = SubResource("StyleBoxFlat_attr_bg")
-
-[node name="ExtraResourcesList" type="VBoxContainer" parent="UIRoot/ExtraResourcesPanel"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_constants/separation = 4

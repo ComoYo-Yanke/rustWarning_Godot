@@ -11,25 +11,24 @@ signal selection_type_requested(unit_id: String)
 const SelectionOverlayScript := preload("res://scripts/selection_overlay.gd")
 const MinimapScript := preload("res://scripts/minimap.gd")
 const SelectionTypeTileScene := preload("res://SelectionTypeTile.tscn")
+const ActionTileScene := preload("res://ActionTile.tscn")
 
 @onready var selection_overlay: SelectionOverlayScript = %SelectionOverlay
 @onready var minimap: MinimapScript = %Minimap
 @onready var funds_label: Label = %FundsLabel
 @onready var funds_row: Control = %FundsRow
 @onready var funds_caption: Label = %FundsCaption
-@onready var extra_resources_panel: PanelContainer = %ExtraResourcesPanel
 @onready var extra_resources_list: VBoxContainer = %ExtraResourcesList
 @onready var status_label: Label = %StatusLabel
 @onready var unit_panel: Control = %UnitInfoPanel
+@onready var info_scroll: ScrollContainer = %InfoScroll
 @onready var unit_name_label: Label = %UnitNameLabel
 @onready var stats_grid: GridContainer = %Stats
 @onready var description_label: Label = %DescriptionLabel
 @onready var selection_types_panel: VBoxContainer = %SelectionTypesPanel
 @onready var selection_types_grid: GridContainer = %SelectionTypesGrid
+@onready var actions_grid: GridContainer = %Actions
 @onready var back_button: Button = %BackButton
-@onready var action_tile_1: Button = %ActionTile1
-@onready var action_tile_2: Button = %ActionTile2
-@onready var action_tile_3: Button = %ActionTile3
 
 var _selected_units: Array = []
 var _refresh_timer := 0.0
@@ -37,7 +36,6 @@ var _income_timer := 0.0
 var _displayed_credits := -999999
 var _displayed_income := -999999
 var _action_signature := ""
-var _resource_short := "$"
 var _resource_hidden := false
 var _resource_display_when_zero := true
 var _type_signature := ""
@@ -47,23 +45,19 @@ var _extra_resource_rows: Dictionary = {}
 var _extra_resource_meta: Dictionary = {}
 var _extra_resource_signature := ""
 
-# Parallel action slot data: kind/id/price/count for each visible tile.
-var _slot_kind: Array = ["", "", ""]
-var _slot_id: Array = ["", "", ""]
-var _slot_action: Array = ["", "", ""]
-var _slot_price: Array = [0, 0, 0]
-var _slot_count: Array = [0, 0, 0]
-var _slot_cost: Array = [{}, {}, {}]
+# Parallel action slot data: kind/id/action/price/count/cost for each tile.
+var _slot_kind: Array = []
+var _slot_id: Array = []
+var _slot_action: Array = []
+var _slot_price: Array = []
+var _slot_count: Array = []
+var _slot_cost: Array = []
 
 var _tiles: Array = []
 
 
 func _ready() -> void:
-	_tiles = [action_tile_1, action_tile_2, action_tile_3]
 	back_button.pressed.connect(_on_back_pressed)
-	action_tile_1.pressed.connect(_on_action1_pressed)
-	action_tile_2.pressed.connect(_on_action2_pressed)
-	action_tile_3.pressed.connect(_on_action3_pressed)
 	unit_panel.visible = false
 	_hide_actions()
 
@@ -79,11 +73,11 @@ func _apply_resource_display() -> void:
 	if resource.is_empty():
 		return
 
-	_resource_short = str(resource.get("display_name_short", "$"))
 	_resource_hidden = bool(resource.get("hidden", false))
 	_resource_display_when_zero = bool(resource.get("display_when_zero", true))
 	funds_caption.text = str(resource.get("display_name", "资金"))
 	var color: Color = resource.get("display_color", Color(0.35, 0.95, 0.72))
+	funds_caption.add_theme_color_override("font_color", color)
 	funds_label.add_theme_color_override("font_color", color)
 	funds_row.visible = not _resource_hidden
 
@@ -130,7 +124,7 @@ func _refresh_funds() -> void:
 	if income != _displayed_income or credits != _displayed_credits:
 		_displayed_credits = credits
 		_displayed_income = income
-		funds_label.text = "%s%d (+%d)" % [_resource_short, credits, income]
+		funds_label.text = "%d (+%d)" % [credits, income]
 
 	_refresh_affordability()
 
@@ -195,35 +189,30 @@ func _refresh_extra_resources(incomes: Dictionary) -> void:
 			child.queue_free()
 		for resource in visible_defs:
 			var id := str(resource.get("id", ""))
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			extra_resources_list.add_child(row)
 			var color: Color = resource.get("display_color", Color(0.35, 0.95, 0.72))
-			var swatch := ColorRect.new()
-			swatch.color = color
-			swatch.custom_minimum_size = Vector2(8, 8)
-			swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(swatch)
+			var item := HBoxContainer.new()
+			item.add_theme_constant_override("separation", 6)
+			item.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			item.alignment = BoxContainer.ALIGNMENT_END
+			item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			extra_resources_list.add_child(item)
 			var name_label := Label.new()
 			name_label.text = str(resource.get("display_name", id))
 			name_label.add_theme_font_size_override("font_size", 12)
-			name_label.add_theme_color_override("font_color", Color(0.62, 0.72, 0.74))
-			row.add_child(name_label)
-			var spacer := Control.new()
-			spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(spacer)
+			name_label.add_theme_color_override("font_color", color)
+			name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			item.add_child(name_label)
 			var value_label := Label.new()
-			value_label.add_theme_font_size_override("font_size", 12)
+			value_label.add_theme_font_size_override("font_size", 13)
 			value_label.add_theme_color_override("font_color", color)
 			value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			row.add_child(value_label)
+			value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			item.add_child(value_label)
 			_extra_resource_rows[id] = value_label
 			_extra_resource_meta[id] = resource
 
-	extra_resources_panel.visible = not visible_defs.is_empty()
-	if extra_resources_panel.visible:
+	extra_resources_list.visible = not visible_defs.is_empty()
+	if extra_resources_list.visible:
 		for resource in visible_defs:
 			var id := str(resource.get("id", ""))
 			var value_label: Label = _extra_resource_rows.get(id)
@@ -232,14 +221,12 @@ func _refresh_extra_resources(incomes: Dictionary) -> void:
 			var rounded := bool(resource.get("display_rounded_down", false))
 			var amount_text := _format_resource_number(GameState.get_resource(id), rounded)
 			var income := float(incomes.get(id, 0.0))
-			var text := amount_text
-			if not is_zero_approx(income):
-				var sign_text := "+" if income >= 0.0 else ""
-				text += " (%s%s)" % [sign_text, _format_resource_number(income, rounded)]
-			value_label.text = text
-		extra_resources_panel.size = Vector2(
-			280.0, maxf(extra_resources_panel.get_combined_minimum_size().y, 1.0)
-		)
+			var sign_text := "+" if income >= 0.0 else ""
+			value_label.text = "%s (%s%s)" % [
+				amount_text,
+				sign_text,
+				_format_resource_number(income, rounded)
+			]
 
 
 func _format_resource_number(value: float, rounded: bool) -> String:
@@ -252,19 +239,13 @@ func _format_resource_number(value: float, rounded: bool) -> String:
 	return "%.1f" % value
 
 
-func _on_action1_pressed() -> void:
-	_emit_action(0)
-
-
-func _on_action2_pressed() -> void:
-	_emit_action(1)
-
-
-func _on_action3_pressed() -> void:
-	_emit_action(2)
+func _on_action_pressed(slot: int) -> void:
+	_emit_action(slot)
 
 
 func _emit_action(slot: int) -> void:
+	if slot < 0 or slot >= _tiles.size():
+		return
 	var kind := str(_slot_kind[slot])
 	var id := str(_slot_id[slot])
 	if id.is_empty():
@@ -310,6 +291,7 @@ func clear_selection_rect() -> void:
 func set_selected_units(units: Array) -> void:
 	_selected_units = units.duplicate()
 	_refresh_timer = 0.0
+	info_scroll.scroll_vertical = 0
 	_refresh_unit_panel()
 
 
@@ -374,15 +356,15 @@ func _refresh_unit_stats(unit) -> void:
 		for row in rows:
 			var key_label := Label.new()
 			key_label.text = str(row[0])
-			key_label.add_theme_font_size_override("font_size", 10)
+			key_label.add_theme_font_size_override("font_size", 9)
 			key_label.add_theme_color_override("font_color", Color(0.5, 0.62, 0.64))
 			stats_grid.add_child(key_label)
 			var value_label := Label.new()
 			value_label.text = str(row[1])
-			value_label.custom_minimum_size = Vector2(110, 0)
+			value_label.custom_minimum_size = Vector2(80, 0)
 			value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			value_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			value_label.add_theme_font_size_override("font_size", 10)
+			value_label.add_theme_font_size_override("font_size", 9)
 			value_label.add_theme_color_override("font_color", Color(0.84, 0.92, 0.9))
 			stats_grid.add_child(value_label)
 			_stat_value_labels[str(row[0])] = value_label
@@ -667,8 +649,6 @@ func _collect_actions() -> Array:
 		var build_result: Array = []
 		if options is Array:
 			for building_id in options:
-				if build_result.size() >= _tiles.size():
-					break
 				var id := str(building_id)
 				build_result.append({
 					"kind": "build",
@@ -696,8 +676,6 @@ func _collect_actions() -> Array:
 
 	if all_same_type and not same_type_id.is_empty():
 		for action in UnitDB.get_actions(same_type_id):
-			if result.size() >= _tiles.size():
-				break
 			if not (action is Dictionary):
 				continue
 			var convert_to := str(action.get("convert_to", ""))
@@ -745,8 +723,6 @@ func _collect_actions() -> Array:
 
 	if all_producers:
 		for option in production_options:
-			if result.size() >= _tiles.size():
-				break
 			var production_unit_id := str(option)
 			if UnitDB.is_locked(production_unit_id):
 				continue
@@ -775,48 +751,51 @@ func _update_actions() -> void:
 
 	if signature != _action_signature:
 		_action_signature = signature
-		for i in range(_tiles.size()):
-			var tile = _tiles[i]
-			if i < actions.size():
-				var action: Dictionary = actions[i]
-				var action_cost = action.get("cost_resources", {})
-				if not (action_cost is Dictionary):
-					action_cost = {}
-				var preview_id := str(action.get("preview_id", action["id"]))
-				tile.visible = true
-				tile.setup(
-					UnitDB.get_preview_texture(preview_id),
-					str(action["title"]),
-					_cost_text_from(action_cost)
-				)
-				_slot_kind[i] = str(action["kind"])
-				_slot_id[i] = str(action["id"])
-				_slot_action[i] = str(action.get("action_key", ""))
-				_slot_price[i] = int(action["price"])
-				_slot_count[i] = int(action["count"])
-				_slot_cost[i] = action_cost.duplicate()
-			else:
-				tile.visible = false
-				_slot_kind[i] = ""
-				_slot_id[i] = ""
-				_slot_action[i] = ""
-				_slot_price[i] = 0
-				_slot_count[i] = 0
-				_slot_cost[i] = {}
-
-		# Multi-unit orders: show the per-press total next to the unit cost.
-		for i in range(actions.size()):
-			var action: Dictionary = actions[i]
-			if int(action["count"]) > 1:
-				var action_cost = action.get("cost_resources", {})
-				if not (action_cost is Dictionary):
-					action_cost = {}
-				_tiles[i].cost_label.text = "%s ×%d" % [
-					_cost_text_from(action_cost), int(action["count"])
-				]
+		_rebuild_action_tiles(actions)
 
 	_refresh_affordability()
 	_refresh_queue_badges()
+
+
+func _rebuild_action_tiles(actions: Array) -> void:
+	for child in actions_grid.get_children():
+		actions_grid.remove_child(child)
+		child.queue_free()
+	_tiles.clear()
+	_slot_kind.clear()
+	_slot_id.clear()
+	_slot_action.clear()
+	_slot_price.clear()
+	_slot_count.clear()
+	_slot_cost.clear()
+
+	for i in range(actions.size()):
+		var action: Dictionary = actions[i]
+		var action_cost = action.get("cost_resources", {})
+		if not (action_cost is Dictionary):
+			action_cost = {}
+		action_cost = action_cost.duplicate()
+		var preview_id := str(action.get("preview_id", action["id"]))
+		var tile = ActionTileScene.instantiate()
+		actions_grid.add_child(tile)
+		tile.pressed.connect(_on_action_pressed.bind(i))
+		tile.setup(
+			UnitDB.get_preview_texture(preview_id),
+			str(action["title"]),
+			_cost_text_from(action_cost)
+		)
+		var count := int(action["count"])
+		if count > 1:
+			# Multi-unit orders: show the per-press total next to the unit cost.
+			tile.cost_label.text = "%s ×%d" % [_cost_text_from(action_cost), count]
+
+		_tiles.append(tile)
+		_slot_kind.append(str(action["kind"]))
+		_slot_id.append(str(action["id"]))
+		_slot_action.append(str(action.get("action_key", "")))
+		_slot_price.append(int(action["price"]))
+		_slot_count.append(count)
+		_slot_cost.append(action_cost)
 
 
 func _cost_text(unit_id: String) -> String:
@@ -865,14 +844,16 @@ func _refresh_queue_badges() -> void:
 
 func _hide_actions() -> void:
 	_action_signature = ""
-	for i in range(_tiles.size()):
-		_tiles[i].visible = false
-		_slot_kind[i] = ""
-		_slot_id[i] = ""
-		_slot_action[i] = ""
-		_slot_price[i] = 0
-		_slot_count[i] = 0
-		_slot_cost[i] = {}
+	for child in actions_grid.get_children():
+		actions_grid.remove_child(child)
+		child.queue_free()
+	_tiles.clear()
+	_slot_kind.clear()
+	_slot_id.clear()
+	_slot_action.clear()
+	_slot_price.clear()
+	_slot_count.clear()
+	_slot_cost.clear()
 
 
 func _unit_display_name(unit) -> String:
