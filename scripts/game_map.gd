@@ -532,12 +532,9 @@ func _on_action_requested(source_unit_id: String, action_key: String) -> void:
 	var action := UnitDB.get_action(source_unit_id, action_key)
 	if action.is_empty():
 		return
-	var convert_to := str(action.get("convert_to", ""))
-	if convert_to.is_empty() or not UnitDB.has_unit(convert_to):
-		return
-	if bool(action.get("is_locked", false)):
-		var locked_message := str(action.get("is_locked_message", "无法执行该行动"))
-		hud.set_status(locked_message if not locked_message.is_empty() else "无法执行该行动")
+	var convert_to := str(action.get("convert_to", "")).strip_edges()
+	if not convert_to.is_empty() and not UnitDB.has_unit(convert_to):
+		hud.set_status("目标单位不存在")
 		return
 
 	var targets: Array = []
@@ -554,6 +551,15 @@ func _on_action_requested(source_unit_id: String, action_key: String) -> void:
 	if targets.is_empty():
 		return
 
+	var eval := UnitDB.evaluate_action(action, targets[0])
+	if not bool(eval.get("usable", false)):
+		var reason := str(eval.get("reason", "")).strip_edges()
+		hud.set_status(reason if not reason.is_empty() else "无法执行该行动")
+		return
+
+	if bool(action.get("only_one_unit_at_a_time", false)):
+		targets = [targets[0]]
+
 	var cost_per = action.get("cost_resources", {})
 	if not (cost_per is Dictionary):
 		cost_per = {}
@@ -562,11 +568,10 @@ func _on_action_requested(source_unit_id: String, action_key: String) -> void:
 		hud.set_status("资源不足")
 		return
 
-	var bonus = action.get("add_resources", {})
-	if not (bonus is Dictionary):
-		bonus = {}
+	var bonus := _collect_action_rewards(action)
+	var has_convert := not convert_to.is_empty() and UnitDB.has_unit(convert_to)
 	var duration := float(action.get("build_speed", 0.0))
-	if duration > 0.0:
+	if has_convert and duration > 0.0:
 		var started := 0
 		for unit in targets:
 			if unit.start_conversion(convert_to, duration, bonus):
@@ -585,33 +590,91 @@ func _on_action_requested(source_unit_id: String, action_key: String) -> void:
 		])
 		return
 
-	var converted_units: Array = []
-	for unit in targets:
-		var converted = _convert_unit(unit, convert_to)
-		if converted != null:
-			converted_units.append(converted)
+	if has_convert:
+		var converted_units: Array = []
+		for unit in targets:
+			var converted = _convert_unit(unit, convert_to)
+			if converted != null:
+				_apply_action_rewards(converted, bonus)
+				converted_units.append(converted)
 
-	var failed := targets.size() - converted_units.size()
-	if failed > 0:
-		GameState.add_resources(GameState.scale_cost(cost_per, float(failed)))
+		var failed := targets.size() - converted_units.size()
+		if failed > 0:
+			GameState.add_resources(GameState.scale_cost(cost_per, float(failed)))
 
-	if converted_units.is_empty():
-		hud.set_status("无法执行该行动")
+		if converted_units.is_empty():
+			hud.set_status("无法执行该行动")
+			return
+
+		_update_selection_hud()
+		if converted_units.size() > 1:
+			hud.set_status("%s ×%d → %s" % [
+				UnitDB.get_display_name(source_unit_id), converted_units.size(),
+				UnitDB.get_display_name(convert_to)
+			])
+		else:
+			hud.set_status("%s → %s" % [
+				UnitDB.get_display_name(source_unit_id), UnitDB.get_display_name(convert_to)
+			])
 		return
 
-	if not bonus.is_empty():
-		GameState.add_resources(GameState.scale_cost(bonus, float(converted_units.size())))
-
+	# Non-conversion actions (addResources / addEnergy style effects).
+	for unit in targets:
+		_apply_action_rewards(unit, bonus)
 	_update_selection_hud()
-	if converted_units.size() > 1:
-		hud.set_status("%s ×%d → %s" % [
-			UnitDB.get_display_name(source_unit_id), converted_units.size(),
-			UnitDB.get_display_name(convert_to)
+	var action_text := str(action.get("text", "行动"))
+	if targets.size() > 1:
+		hud.set_status("%s ×%d 执行 %s" % [
+			UnitDB.get_display_name(source_unit_id), targets.size(), action_text
 		])
 	else:
-		hud.set_status("%s → %s" % [
-			UnitDB.get_display_name(source_unit_id), UnitDB.get_display_name(convert_to)
+		hud.set_status("%s 执行 %s" % [
+			UnitDB.get_display_name(source_unit_id), action_text
 		])
+
+
+func _collect_action_rewards(action: Dictionary) -> Dictionary:
+	var rewards: Dictionary = {}
+	var add_res = action.get("add_resources", {})
+	if add_res is Dictionary:
+		for resource_id in add_res.keys():
+			var key := str(resource_id).to_lower()
+			if key.is_empty():
+				continue
+			rewards[key] = float(rewards.get(key, 0.0)) + float(add_res[resource_id])
+	var add_energy := float(action.get("add_energy", 0.0))
+	if not is_zero_approx(add_energy):
+		rewards["energy"] = float(rewards.get("energy", 0.0)) + add_energy
+	return rewards
+
+
+func _apply_action_rewards(unit, rewards: Dictionary) -> void:
+	if rewards.is_empty() or not is_instance_valid(unit):
+		return
+	var global_rewards: Dictionary = {}
+	for resource_id in rewards.keys():
+		var key := str(resource_id).to_lower()
+		var amount := float(rewards[resource_id])
+		if is_zero_approx(amount):
+			continue
+		match key:
+			"hp":
+				unit.current_hp = clampf(float(unit.current_hp) + amount, 0.0, float(unit.max_hp))
+			"shield":
+				if float(unit.max_shield) > 0.0:
+					unit.current_shield = clampf(
+						float(unit.current_shield) + amount, 0.0, float(unit.max_shield)
+					)
+			"energy":
+				if float(unit.energy_max) > 0.0:
+					unit.current_energy = clampf(
+						float(unit.current_energy) + amount, 0.0, float(unit.energy_max)
+					)
+			_:
+				if int(unit.get("team")) == 0:
+					global_rewards[key] = float(global_rewards.get(key, 0.0)) + amount
+	if not global_rewards.is_empty():
+		GameState.add_resources(global_rewards)
 
 
 func _on_conversion_completed(unit, target_unit_id: String) -> void:
@@ -624,8 +687,8 @@ func _on_conversion_completed(unit, target_unit_id: String) -> void:
 	var converted = _convert_unit(unit, target_unit_id)
 	if converted == null:
 		return
-	if not bonus.is_empty() and int(converted.get("team")) == 0:
-		GameState.add_resources(bonus)
+	if not bonus.is_empty():
+		_apply_action_rewards(converted, bonus)
 	_update_selection_hud()
 	hud.set_status("%s → %s" % [
 		UnitDB.get_display_name(source_id),

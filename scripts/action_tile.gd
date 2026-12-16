@@ -2,10 +2,26 @@ extends Button
 
 ## Square action tile used by the build/production panel.
 
+signal hovered
+signal unhovered
+
 @onready var preview: TextureRect = %Preview
 @onready var name_label: Label = %NameLabel
 @onready var cost_label: Label = %CostLabel
 @onready var count_badge: Label = %CountBadge
+
+
+func _ready() -> void:
+	mouse_entered.connect(_on_mouse_entered)
+	mouse_exited.connect(_on_mouse_exited)
+
+
+func _on_mouse_entered() -> void:
+	hovered.emit()
+
+
+func _on_mouse_exited() -> void:
+	unhovered.emit()
 
 
 func setup(texture: Texture2D, title: String, cost_text: String) -> void:

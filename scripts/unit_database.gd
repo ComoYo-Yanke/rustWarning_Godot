@@ -373,19 +373,40 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 	data["can_attack_air"] = _as_bool(attack.get("canAttackFlyingUnits", false))
 	data["can_attack_water"] = _as_bool(attack.get("canAttackUnderwaterUnits", false))
 	data["canBuild"] = str(core.get("canBuild", ""))
+	var build_entries: Array = []
+	var build_order := 0
+	var raw_can_build := _split_list(core.get("canBuild", ""))
+	if not raw_can_build.is_empty():
+		for option in raw_can_build:
+			build_entries.append(_make_option_entry(str(option), build_order, {}))
+			build_order += 1
+	else:
+		for section_name in sections.keys():
+			if not str(section_name).begins_with("canBuild_"):
+				continue
+			var build_section = sections[section_name]
+			if not (build_section is Dictionary):
+				continue
+			for option in _split_list(build_section.get("name", "")):
+				build_entries.append(_make_option_entry(
+					str(option), build_order, build_section, str(section_name)
+				))
+				build_order += 1
+	build_entries.sort_custom(func(a, b):
+		var pa := float(a.get("pos", 0.0))
+		var pb := float(b.get("pos", 0.0))
+		if not is_equal_approx(pa, pb):
+			return pa < pb
+		return int(a.get("order", 0)) < int(b.get("order", 0))
+	)
+	data["build_entries"] = build_entries
 	var derived_build: Array = []
-	for section_name in sections.keys():
-		if not str(section_name).begins_with("canBuild_"):
-			continue
-		var build_section = sections[section_name]
-		if not (build_section is Dictionary):
-			continue
-		if _as_bool(build_section.get("isLocked", false)):
-			continue
-		for option in _split_list(build_section.get("name", "")):
-			if not derived_build.has(option):
-				derived_build.append(option)
+	for entry in build_entries:
+		var option_id := str(entry.get("id", ""))
+		if not option_id.is_empty() and not derived_build.has(option_id):
+			derived_build.append(option_id)
 	data["builder_can_build"] = derived_build
+	data["build_speed"] = _parse_duration(core.get("buildSpeed", ""))
 	data["footprint"] = _parse_footprint(core.get("footprint", 1))
 	data["buildRange"] = _as_float(core.get("buildRange", 300.0))
 	data["buildRate"] = _as_float(core.get("buildRate", 0.35))
@@ -442,6 +463,7 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 	data["unit_tag"] = _tag_index(data["tags"])
 
 	var actions: Array = []
+	var action_order := 0
 	for section_name in sections.keys():
 		if not str(section_name).begins_with("action_"):
 			continue
@@ -451,22 +473,56 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 		var convert_to := str(action_section.get("convertTo", "")).strip_edges()
 		if convert_to.to_upper() == "NONE":
 			convert_to = ""
+		var action_text := _localized_value(action_section, "text")
+		if action_text.is_empty():
+			action_text = str(section_name)
 		actions.append({
 			"key": str(section_name),
-			"text": str(action_section.get("text_zh", action_section.get("text", section_name))),
-			"description": str(action_section.get(
-				"description_zh", action_section.get("description", "")
-			)),
-			"display_type": str(action_section.get("displayType", "action")),
+			"text": action_text,
+			"description": _normalize_description(_localized_value(action_section, "description")),
+			"display_type": str(action_section.get("displayType", "none")).strip_edges().to_lower(),
 			"convert_to": convert_to,
 			"cost_resources": _parse_resource_amounts(action_section.get("price", "")),
 			"build_speed": _parse_duration(action_section.get("buildSpeed", "")),
+			"pos": _as_float(action_section.get("pos", 0.0)),
+			"order": action_order,
 			"is_locked": _parse_action_locked(action_section),
-			"is_locked_message": str(action_section.get("isLockedMessage", "")),
+			"is_locked_expr": str(action_section.get("isLocked", "")).strip_edges(),
+			"is_locked_message": _localized_value(action_section, "isLockedMessage"),
+			"is_locked_alt_expr": str(action_section.get("isLockedAlt", "")).strip_edges(),
+			"is_locked_alt_message": _localized_value(action_section, "isLockedAltMessage"),
+			"is_locked_alt2_expr": str(action_section.get("isLockedAlt2", "")).strip_edges(),
+			"is_locked_alt2_message": _localized_value(action_section, "isLockedAlt2Message"),
+			"is_active_expr": str(action_section.get("isActive", "")).strip_edges(),
+			"is_visible_expr": str(action_section.get("isVisible", "")).strip_edges(),
+			"auto_trigger": str(action_section.get("autoTrigger", "")).strip_edges(),
 			"add_resources": _parse_resource_amounts(action_section.get("addResources", "")),
+			"add_energy": _as_float(action_section.get("addEnergy", 0.0)),
+			"set_resources_logic": str(action_section.get("setResourcesWithLogic", "")).strip_edges(),
 			"spawn_units": _split_list(action_section.get("spawnUnits", "")),
+			"fire_turret_ground": str(action_section.get("fireTurretXAtGround", "")).strip_edges(),
+			"fire_turret_count": _as_int(action_section.get("fireTurretXAtGround_count", 1)),
+			"delete_self": _as_bool(action_section.get("deleteSelf", false)),
+			"only_one_unit_at_a_time": _as_bool(action_section.get("onlyOneUnitAtATime", false)),
+			"always_single_press": _as_bool(action_section.get("alwaysSinglePress", false)),
+			"allow_multiple_in_queue": (
+				not action_section.has("allowMultipleInQueue")
+				or _as_bool(action_section.get("allowMultipleInQueue", true))
+			),
+			"can_player_cancel": _as_bool(action_section.get("canPlayerCancel", false)),
+			"when_building_cannot_move": _as_bool(action_section.get("whenBuilding_cannotMove", false)),
+			"gui_build_unit": str(action_section.get("guiBuildUnit", "")).strip_edges(),
+			"unit_shown_in_ui": str(action_section.get("unitShownInUI", "")).strip_edges(),
 			"ai_disabled": _as_bool(action_section.get("ai_isDisabled", false)),
 		})
+		action_order += 1
+	actions.sort_custom(func(a, b):
+		var pa := float(a.get("pos", 0.0))
+		var pb := float(b.get("pos", 0.0))
+		if not is_equal_approx(pa, pb):
+			return pa < pb
+		return int(a.get("order", 0)) < int(b.get("order", 0))
+	)
 	data["actions"] = actions
 
 	var local_resources: Dictionary = {}
@@ -490,6 +546,45 @@ func _tag_index(tags: Array) -> int:
 			"WATER", "SEA", "NAVY":
 				return 2
 	return 0
+
+
+func _make_option_entry(
+	option_id: String,
+	order_index: int,
+	section: Dictionary,
+	section_name: String = ""
+) -> Dictionary:
+	var pos := _as_float(section.get("pos", 0.0))
+	var cost := _parse_resource_amounts(section.get("price", ""))
+	return {
+		"id": option_id,
+		"order": order_index,
+		"pos": pos,
+		"tech": _as_int(section.get("tech", 1)),
+		"force_nano": _as_bool(section.get("forceNano", false)),
+		"section": section_name,
+		"is_locked_expr": str(section.get("isLocked", "")).strip_edges(),
+		"is_locked_message": _localized_value(section, "isLockedMessage"),
+		"is_locked_alt_expr": str(section.get("isLockedAlt", "")).strip_edges(),
+		"is_locked_alt_message": _localized_value(section, "isLockedAltMessage"),
+		"is_locked_alt2_expr": str(section.get("isLockedAlt2", "")).strip_edges(),
+		"is_locked_alt2_message": _localized_value(section, "isLockedAlt2Message"),
+		"is_visible_expr": str(section.get("isVisible", "")).strip_edges(),
+		"cost_resources": cost,
+		"add_resources": _parse_resource_amounts(section.get("addResources", "")),
+	}
+
+
+func _localized_value(section: Dictionary, key: String) -> String:
+	var result := str(section.get(key, "")).strip_edges()
+	var zh := str(section.get(key + "_zh", "")).strip_edges()
+	if not zh.is_empty():
+		result = zh
+	return result
+
+
+func _normalize_description(text: String) -> String:
+	return text.replace("\\n", "\n")
 
 
 func _register_resource(section: Dictionary, path: String, id_override: String = "") -> void:
@@ -567,27 +662,30 @@ func get_aliases(unit_id: String) -> Array:
 	return get_data(unit_id).get("aliases", []).duplicate()
 
 
-func get_build_options(unit_id: String) -> Array:
+func get_build_entries(unit_id: String) -> Array:
 	var data: Dictionary = _units.get(unit_id, {})
-	var raw = data.get("canBuild", "")
-	var options: Array = []
-	if raw is Array:
-		options = raw.duplicate()
-	else:
-		for part in str(raw).split(",", false):
-			var trimmed := part.strip_edges()
-			if not trimmed.is_empty():
-				options.append(trimmed)
-
-	if options.is_empty():
-		var derived = data.get("builder_can_build", [])
-		if derived is Array:
-			options = derived.duplicate()
-
+	var raw_entries = data.get("build_entries", [])
 	var result: Array = []
-	for option in options:
-		var option_id := str(option)
-		if is_locked(option_id) or not _units.has(option_id):
+	if raw_entries is Array:
+		for entry in raw_entries:
+			if not (entry is Dictionary):
+				continue
+			var option_id := str(entry.get("id", ""))
+			if option_id.is_empty() or not _units.has(option_id):
+				continue
+			result.append(entry.duplicate(true))
+	return result
+
+
+func get_build_options(unit_id: String) -> Array:
+	var result: Array = []
+	for entry in get_build_entries(unit_id):
+		var option_id := str(entry.get("id", ""))
+		if is_locked(option_id):
+			continue
+		if not evaluate_logic(null, entry.get("is_visible_expr", ""), true):
+			continue
+		if evaluate_logic(null, entry.get("is_locked_expr", ""), false):
 			continue
 		if not result.has(option_id):
 			result.append(option_id)
@@ -598,36 +696,57 @@ func is_locked(unit_id: String) -> bool:
 	return bool(_units.get(unit_id, {}).get("is_locked", false))
 
 
-func get_production_options(unit_id: String) -> Array:
+func get_production_entries(unit_id: String) -> Array:
 	var data: Dictionary = _units.get(unit_id, {})
+	var raw_entries: Array = []
 	var raw = data.get("producesUnit", "")
-	var result: Array = []
+	var listed: Array = []
 	if raw is Array:
 		for value in raw:
 			var text := str(value).strip_edges()
-			if not text.is_empty() and not result.has(text):
-				result.append(text)
+			if not text.is_empty() and not listed.has(text):
+				listed.append(text)
 	else:
 		for part in str(raw).split(",", false):
 			var trimmed := part.strip_edges()
-			if not trimmed.is_empty() and not result.has(trimmed):
-				result.append(trimmed)
+			if not trimmed.is_empty() and not listed.has(trimmed):
+				listed.append(trimmed)
 
-	# Original factories/bases define what they produce through [canBuild_*]
-	# sections instead of producesUnit. Use those as production options too.
-	if result.is_empty() and bool(data.get("isBuilding", false)) \
-		and not bool(data.get("isBuilder", false)):
-		var derived = data.get("builder_can_build", [])
-		if derived is Array:
-			for value in derived:
-				var option := str(value)
-				if not option.is_empty() and not result.has(option):
-					result.append(option)
+	if not listed.is_empty():
+		var order := 0
+		for option in listed:
+			raw_entries.append(_make_option_entry(str(option), order, {}))
+			order += 1
+	else:
+		# Original factories/bases define what they produce through [canBuild_*]
+		# sections instead of producesUnit. Use those as production options too.
+		if bool(data.get("isBuilding", false)) and not bool(data.get("isBuilder", false)):
+			var build_entries = data.get("build_entries", [])
+			if build_entries is Array:
+				for entry in build_entries:
+					if entry is Dictionary:
+						raw_entries.append(entry.duplicate(true))
 
+	var result: Array = []
+	for entry in raw_entries:
+		if not (entry is Dictionary):
+			continue
+		var option_id := str(entry.get("id", ""))
+		if option_id.is_empty() or not _units.has(option_id):
+			continue
+		result.append(entry)
+	return result
+
+
+func get_production_options(unit_id: String) -> Array:
 	var filtered: Array = []
-	for option in result:
-		var option_id := str(option)
-		if not _units.has(option_id) or is_locked(option_id):
+	for entry in get_production_entries(unit_id):
+		var option_id := str(entry.get("id", ""))
+		if is_locked(option_id):
+			continue
+		if not evaluate_logic(null, entry.get("is_visible_expr", ""), true):
+			continue
+		if evaluate_logic(null, entry.get("is_locked_expr", ""), false):
 			continue
 		if not filtered.has(option_id):
 			filtered.append(option_id)
@@ -645,6 +764,424 @@ func get_action(unit_id: String, action_key: String) -> Dictionary:
 		if action is Dictionary and str(action.get("key", "")) == action_key:
 			return action
 	return {}
+
+
+# --- action / build availability -------------------------------------------
+
+func evaluate_build_entry(entry: Dictionary, unit) -> Dictionary:
+	var result := {
+		"visible": true, "usable": false, "locked": false, "reason": ""
+	}
+	if entry.is_empty():
+		result.visible = false
+		result.reason = "无效选项"
+		return result
+	var target_id := str(entry.get("id", ""))
+	result.visible = evaluate_logic(unit, entry.get("is_visible_expr", ""), true)
+	if not result.visible:
+		result.reason = "当前不可见"
+		return result
+
+	var locked := evaluate_logic(unit, entry.get("is_locked_expr", ""), false)
+	var reason := ""
+	if locked:
+		reason = str(entry.get("is_locked_message", "")).strip_edges()
+		if reason.is_empty():
+			reason = "条件未满足"
+	else:
+		var alt_locked := evaluate_logic(unit, entry.get("is_locked_alt_expr", ""), false)
+		if alt_locked:
+			locked = true
+			reason = str(entry.get("is_locked_alt_message", "")).strip_edges()
+			if reason.is_empty():
+				reason = "条件未满足"
+		else:
+			var alt2_locked := evaluate_logic(unit, entry.get("is_locked_alt2_expr", ""), false)
+			if alt2_locked:
+				locked = true
+				reason = str(entry.get("is_locked_alt2_message", "")).strip_edges()
+				if reason.is_empty():
+					reason = "条件未满足"
+	if not locked and is_locked(target_id):
+		locked = true
+		reason = "该单位已被锁定"
+
+	result.locked = locked
+	result.usable = result.visible and not locked
+	if not result.usable and reason.is_empty():
+		reason = "无法建造"
+	result.reason = reason
+	return result
+
+
+func evaluate_action(action: Dictionary, unit) -> Dictionary:
+	var result := {
+		"visible": true, "usable": false, "locked": false, "active": true,
+		"supported": true, "reason": ""
+	}
+	if action.is_empty():
+		result.visible = false
+		result.reason = "无效行为"
+		return result
+
+	var auto_trigger := str(action.get("auto_trigger", "")).strip_edges()
+	if not auto_trigger.is_empty():
+		# Auto triggers are background rules, not manual UI actions.
+		result.visible = false
+		result.reason = "自动触发"
+		return result
+
+	result.visible = evaluate_logic(unit, action.get("is_visible_expr", ""), true)
+	if not result.visible:
+		result.reason = str(action.get("is_locked_message", "")).strip_edges()
+		if result.reason.is_empty():
+			result.reason = "当前不可见"
+		return result
+
+	var locked := evaluate_logic(unit, action.get("is_locked_expr", ""), false)
+	var reason := ""
+	if locked:
+		reason = str(action.get("is_locked_message", "")).strip_edges()
+		if reason.is_empty():
+			reason = "条件未满足"
+	else:
+		var alt_locked := evaluate_logic(unit, action.get("is_locked_alt_expr", ""), false)
+		if alt_locked:
+			locked = true
+			reason = str(action.get("is_locked_alt_message", "")).strip_edges()
+			if reason.is_empty():
+				reason = "条件未满足"
+		else:
+			var alt2_locked := evaluate_logic(unit, action.get("is_locked_alt2_expr", ""), false)
+			if alt2_locked:
+				locked = true
+				reason = str(action.get("is_locked_alt2_message", "")).strip_edges()
+				if reason.is_empty():
+					reason = "条件未满足"
+
+	var active := evaluate_logic(unit, action.get("is_active_expr", ""), true)
+	if not active and reason.is_empty():
+		reason = "当前不可用"
+
+	var convert_to := str(action.get("convert_to", "")).strip_edges()
+	var add_res = action.get("add_resources", {})
+	var has_rewards: bool = (
+		(add_res is Dictionary and not (add_res as Dictionary).is_empty())
+		or not is_zero_approx(float(action.get("add_energy", 0.0)))
+	)
+	var supported := true
+	if not convert_to.is_empty():
+		if has_unit(convert_to):
+			supported = true
+		else:
+			supported = false
+			if reason.is_empty():
+				reason = "目标单位不存在"
+	else:
+		if has_rewards:
+			supported = true
+		elif not str(action.get("fire_turret_ground", "")).is_empty():
+			supported = false
+			if reason.is_empty():
+				reason = "该行为需要指定目标，当前版本暂未支持"
+		elif action.get("spawn_units", []) is Array and not action["spawn_units"].is_empty():
+			supported = false
+			if reason.is_empty():
+				reason = "该行为会生成单位，当前版本暂未支持"
+		elif not str(action.get("set_resources_logic", "")).is_empty():
+			supported = false
+			if reason.is_empty():
+				reason = "该行为效果当前版本暂未支持"
+		else:
+			supported = false
+			if reason.is_empty():
+				reason = "该行为效果当前版本暂未支持"
+
+	result.locked = locked or not active
+	result.active = active
+	result.supported = supported
+	result.usable = result.visible and not locked and active and supported
+	if result.usable:
+		reason = ""
+	elif reason.is_empty():
+		reason = "无法执行"
+	result.reason = reason
+	return result
+
+
+## Evaluates simple INI logic strings such as `if self.resource(type="grade") < 2`
+## or `if self.energy < 20`. Unknown expressions return `default_result`.
+func evaluate_logic(unit, raw_value, default_result: bool) -> bool:
+	if raw_value == null:
+		return default_result
+	if raw_value is bool:
+		return raw_value
+	var text := str(raw_value).strip_edges()
+	if text.is_empty():
+		return default_result
+	var lower := text.to_lower()
+	if lower in ["true", "1", "yes", "on"]:
+		return true
+	if lower in ["false", "0", "no", "off", "none"]:
+		return false
+	if lower.begins_with("if "):
+		text = text.substr(3).strip_edges()
+	elif lower.begins_with("if("):
+		text = text.substr(2).strip_edges()
+
+	text = _transform_logic_expression(text, unit)
+	if text.is_empty() or text.contains("self."):
+		return default_result
+	var expression := Expression.new()
+	if expression.parse(text) != OK:
+		return default_result
+	var value = expression.execute([], null, false)
+	if expression.has_execute_failed():
+		return default_result
+	if value is bool:
+		return value
+	if value is int or value is float:
+		return not is_zero_approx(float(value))
+	return default_result
+
+
+func _transform_logic_expression(text: String, unit) -> String:
+	var result := text
+
+	var resource_call := RegEx.new()
+	resource_call.compile("self\\.resource\\(([^()]*)\\)")
+	for _i in range(32):
+		var m := resource_call.search(result)
+		if m == null:
+			break
+		var replacement := _eval_resource_condition(unit, m.get_string(1))
+		result = result.substr(0, m.get_start()) + replacement + result.substr(m.get_end())
+
+	var resource_prop := RegEx.new()
+	resource_prop.compile("self\\.resource\\.([A-Za-z_][A-Za-z0-9_]*)")
+	for _i in range(32):
+		var m := resource_prop.search(result)
+		if m == null:
+			break
+		var type_name := m.get_string(1)
+		var value := _unit_resource_value(unit, type_name)
+		result = result.substr(0, m.get_start()) + _format_number_expr(value) + result.substr(m.get_end())
+
+	var value_call := RegEx.new()
+	value_call.compile("self\\.(energy|shield|hp|transportingCount)\\(([^()]*)\\)")
+	for _i in range(32):
+		var m := value_call.search(result)
+		if m == null:
+			break
+		var name := m.get_string(1).to_lower()
+		var args := _parse_call_args(m.get_string(2))
+		var value := _unit_value_by_name(unit, name)
+		var replacement := _eval_value_condition(value, args)
+		result = result.substr(0, m.get_start()) + replacement + result.substr(m.get_end())
+
+	var bare_value := RegEx.new()
+	bare_value.compile("self\\.(energy|shield|hp)\\b")
+	for _i in range(32):
+		var m := bare_value.search(result)
+		if m == null:
+			break
+		var name := m.get_string(1).to_lower()
+		var value := _unit_value_by_name(unit, name)
+		result = result.substr(0, m.get_start()) + _format_number_expr(value) + result.substr(m.get_end())
+
+	var predicate_call := RegEx.new()
+	predicate_call.compile("self\\.([A-Za-z_][A-Za-z0-9_]*)\\(([^()]*)\\)")
+	for _i in range(32):
+		var m := predicate_call.search(result)
+		if m == null:
+			break
+		var pred := m.get_string(1)
+		var args := _parse_call_args(m.get_string(2))
+		var replacement := "false"
+		match pred.to_lower():
+			"isattacking":
+				replacement = "true" if _unit_predicate(unit, "isattacking") else "false"
+			"isunderwater":
+				replacement = "true" if _unit_predicate(unit, "isunderwater") else "false"
+			"isoverwater":
+				replacement = "true" if _unit_predicate(unit, "isoverwater") else "false"
+			"isflying":
+				replacement = "true" if _unit_predicate(unit, "isflying") else "false"
+			"ismoving":
+				replacement = "true" if _unit_predicate(unit, "ismoving") else "false"
+			"isenergyfull":
+				replacement = "true" if _unit_predicate(unit, "isenergyfull") else "false"
+			"isenergyempty":
+				replacement = "true" if _unit_predicate(unit, "isenergyempty") else "false"
+			"isshieldfull":
+				replacement = "true" if _unit_predicate(unit, "isshieldfull") else "false"
+			"isshieldempty":
+				replacement = "true" if _unit_predicate(unit, "isshieldempty") else "false"
+			"isatgroundheight", "ground":
+				replacement = "true"
+			"hasflag":
+				replacement = "false"
+			"transportingcount":
+				replacement = _eval_value_condition(0.0, args)
+			_:
+				return ""
+		result = result.substr(0, m.get_start()) + replacement + result.substr(m.get_end())
+
+	return result
+
+
+func _eval_resource_condition(unit, raw_args: String) -> String:
+	var args := _parse_call_args(raw_args)
+	var type_name := _unquote(str(args.get("type", "")))
+	if type_name.is_empty():
+		return "0"
+	var value := _unit_resource_value(unit, type_name)
+	return _eval_value_condition(value, args)
+
+
+func _eval_value_condition(value: float, args: Dictionary) -> String:
+	if args.has("lessthan"):
+		return "true" if value < _arg_number(args["lessthan"]) else "false"
+	if args.has("greaterthan"):
+		return "true" if value > _arg_number(args["greaterthan"]) else "false"
+	if args.has("equalto"):
+		return "true" if is_equal_approx(value, _arg_number(args["equalto"])) else "false"
+	if args.has("empty"):
+		var want_empty := _as_bool(_unquote(str(args["empty"])))
+		var is_empty := is_zero_approx(value)
+		return "true" if is_empty == want_empty else "false"
+	if args.has("full"):
+		var want_full := _as_bool(_unquote(str(args["full"])))
+		var is_full := value > 0.0001
+		return "true" if is_full == want_full else "false"
+	return _format_number_expr(value)
+
+
+func _parse_call_args(raw_args: String) -> Dictionary:
+	var result: Dictionary = {}
+	var parts: Array = []
+	var current := ""
+	var quote := ""
+	for i in range(raw_args.length()):
+		var ch := raw_args.substr(i, 1)
+		if not quote.is_empty():
+			current += ch
+			if ch == quote:
+				quote = ""
+			continue
+		if ch == "\"" or ch == "'":
+			quote = ch
+			current += ch
+		elif ch == ",":
+			parts.append(current)
+			current = ""
+		else:
+			current += ch
+	if not current.strip_edges().is_empty():
+		parts.append(current)
+	for part in parts:
+		var text := str(part).strip_edges()
+		var split := text.find("=")
+		if split <= 0:
+			continue
+		var key := text.substr(0, split).strip_edges().to_lower()
+		var value := _unquote(text.substr(split + 1).strip_edges())
+		if not key.is_empty():
+			result[key] = value
+	return result
+
+
+func _unquote(text: String) -> String:
+	var value := text.strip_edges()
+	if value.length() >= 2:
+		var first := value.substr(0, 1)
+		var last := value.substr(value.length() - 1, 1)
+		if (first == "\"" and last == "\"") or (first == "'" and last == "'"):
+			return value.substr(1, value.length() - 2).strip_edges()
+	return value
+
+
+func _arg_number(value) -> float:
+	return _as_float(_unquote(str(value)))
+
+
+func _format_number_expr(value: float) -> String:
+	if absf(value - roundf(value)) < 0.0001:
+		return str(roundi(value))
+	return "%.4f" % value
+
+
+func _unit_resource_value(unit, resource_type: String) -> float:
+	var key := resource_type.strip_edges().to_lower()
+	if unit != null and is_instance_valid(unit):
+		match key:
+			"hp":
+				return float(unit.get("current_hp"))
+			"shield":
+				return float(unit.get("current_shield"))
+			"energy":
+				return float(unit.get("current_energy"))
+			"maxhp":
+				return float(unit.get("max_hp"))
+			"maxshield":
+				return float(unit.get("max_shield"))
+			"maxenergy":
+				return float(unit.get("energy_max"))
+		if int(unit.get("team")) != 0:
+			return 0.0
+	var resources: Dictionary = GameState.resources
+	for resource_id in resources.keys():
+		if str(resource_id).to_lower() == key:
+			return float(resources[resource_id])
+	return 0.0
+
+
+func _unit_value_by_name(unit, name: String) -> float:
+	match name:
+		"energy":
+			return float(unit.get("current_energy")) if unit != null and is_instance_valid(unit) else 0.0
+		"shield":
+			return float(unit.get("current_shield")) if unit != null and is_instance_valid(unit) else 0.0
+		"hp":
+			return float(unit.get("current_hp")) if unit != null and is_instance_valid(unit) else 0.0
+	return 0.0
+
+
+func _unit_predicate(unit, name: String) -> bool:
+	if unit == null or not is_instance_valid(unit):
+		return false
+	match name:
+		"isattacking":
+			if unit.has_method("is_attacking"):
+				return bool(unit.call("is_attacking"))
+			return false
+		"ismoving":
+			if unit.has_method("is_moving"):
+				return bool(unit.call("is_moving"))
+			return false
+		"isunderwater":
+			if unit.has_method("is_underwater"):
+				return bool(unit.call("is_underwater"))
+			return false
+		"isoverwater":
+			if unit.has_method("is_over_water"):
+				return bool(unit.call("is_over_water"))
+			return false
+		"isflying":
+			if unit.has_method("is_flying"):
+				return bool(unit.call("is_flying"))
+			return false
+		"isenergyfull":
+			var emax := float(unit.get("energy_max"))
+			return emax > 0.0 and float(unit.get("current_energy")) >= emax - 0.001
+		"isenergyempty":
+			return float(unit.get("current_energy")) <= 0.001
+		"isshieldfull":
+			var smax := float(unit.get("max_shield"))
+			return smax > 0.0 and float(unit.get("current_shield")) >= smax - 0.001
+		"isshieldempty":
+			return float(unit.get("current_shield")) <= 0.001
+	return false
 
 
 func get_production_unit(unit_id: String) -> String:
@@ -882,7 +1419,13 @@ func get_resource_ids() -> Array:
 
 
 func get_resource(resource_id: String) -> Dictionary:
-	return _resources.get(resource_id, {}).duplicate()
+	if _resources.has(resource_id):
+		return _resources[resource_id].duplicate()
+	var lower := resource_id.to_lower()
+	for key in _resources.keys():
+		if str(key).to_lower() == lower:
+			return _resources[key].duplicate()
+	return {}
 
 
 # --- runtime construction ---------------------------------------------------

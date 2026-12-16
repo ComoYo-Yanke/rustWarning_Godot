@@ -159,10 +159,18 @@ default_enabled: true
 | `displayType` | string | `upgrade` / `action` / `queueUnit` 等显示类型 |
 | `price` | resources | 执行行为消耗的多资源价格 |
 | `buildSpeed` | duration | 原版行为耗时（`10s` 等）；转换期间单位显示进度条与“升级中/转换中”状态，计时结束后才变为目标单位 |
-| `isLocked` | bool / logic | 简单 `true` 会隐藏/禁止；复杂 `if ...` 条件暂不求值 |
-| `isLockedMessage` | string | 锁定提示 |
-| `addResources` | resources | 转换完成后添加的资源，例如 `grade=3` |
-| `spawnUnits` | list | 生成单位列表（当前仅解析保存） |
+| `isVisible` | bool / logic | 是否显示在操作栏；`false` 或条件不满足时从 UI 隐藏 |
+| `isActive` | bool / logic | 是否可用；`false` 时按钮禁用并在悬停提示中显示原因 |
+| `isLocked` / `isLockedAlt` / `isLockedAlt2` | bool / logic | 锁定条件；支持 `true/false` 及常见 `if self.resource(type="grade") < 2`、`self.energy < 20`、`self.isAttacking()`、`self.transportingCount(lessThan=1)` 等条件求值 |
+| `isLockedMessage` / `isLockedAltMessage` / `isLockedAlt2Message` | string | 锁定提示（支持 `_zh` 多语言字段） |
+| `addResources` | resources | 执行完成后添加的资源，例如 `grade=3`、`shield=500`；`hp/shield/energy` 作用于单位自身，其余进入全局资源 |
+| `addEnergy` | float | 执行完成后增加/减少单位能量 |
+| `onlyOneUnitAtATime` | bool | 选中多个同类单位时只对首个单位执行 |
+| `pos` | float | 操作栏排序，越小越靠前 |
+| `spawnUnits` / `fireTurretXAtGround` / `setResourcesWithLogic` / `deleteSelf` | — | 已解析并在悬停提示中展示；当前版本会显示为禁用并说明暂未支持该效果 |
+
+> `[hiddenAction_NAME]` 是自动触发器，不会出现在操作栏；带 `autoTrigger` 的 action 同样不会出现在操作栏。
+> 建造/生产选项来自 `[canBuild_NAME]` 时，支持 `pos` 排序、`isVisible`、`isLocked`、`isLockedMessage` 等条件；悬停操作按钮会显示所需资金、属性、描述与当前可用状态/原因。
 
 ### 资源 INI
 
@@ -209,7 +217,7 @@ default_enabled: true
 | `commandCenter` | 基地 | 0 | 800 | 1000 | 0 | true | false | builder | 1 | — |
 | `extractor` | 资源收集器 | 100 | 300 | 500 | 0 | true | false | — | 3 | — |
 | `landFactory` | 兵工厂 | 200 | 500 | 800 | 0 | true | false | tank,plasma_tank | — | — |
-| `plasma_tank` | 等离子坦克 | 250 | 220 | 160 | 130 | false | true | — | — | — |
+| `plasma_tank` | 等离子坦克 | 150 | 220 | 160 | 130 | false | true | — | — | — |
 | `tank` | 坦克 | 100 | 100 | 100 | 160 | false | true | — | — | — |
 | `test_tank` | INI测试坦克 | 0 | 999 | 120 | 220 | false | true | — | — | — |
 | `zhiNGa` | zhiNGa | 2100,population=10,materials=10,pertroleum=15 | 10000 | 9999 | — | — | — | — | — | — |
@@ -486,7 +494,7 @@ name: plasma_tank
 displayName: 等离子坦克
 displayDescription: 重型陆军单位：等离子炮造成范围伤害，带护盾与装甲，但移动较慢。
 aliases: plasma, heavy_tank
-price: 250
+price: 150
 maxHp: 220
 mass: 160
 isBuilding: false
@@ -533,11 +541,11 @@ canAttackUnderwaterUnits: false
 [turret_1]
 rotationSpeed: 2.8
 fireInterval: 3.5
-attackRange: 380
+attackRange: 1000
 angleLimited: false
 minAngle: -180
 maxAngle: 180
-warmupTime: 0.25
+warmupTime: 0
 recoilMaxDistance: 10
 recoilBackSpeed: 70
 recoilRecoverSpeed: 40
@@ -547,9 +555,9 @@ projectile: 1
 flightSpeed: 750
 damage: 45
 lifetime: 2.2
-explodeOnExpire: false
+explodeOnExpire: true
 directDamage: 45
-areaDamage: 15
+areaDamage: 30
 areaRadius: 60
 homing: true
 trailFrequency: 14

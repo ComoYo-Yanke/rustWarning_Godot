@@ -442,6 +442,43 @@ func is_alive() -> bool:
 	return _state != State.DEAD
 
 
+func is_attacking() -> bool:
+	return _current_enemy != null or _forced_enemy != null or _state == State.ATTACKING
+
+
+func is_moving() -> bool:
+	return _state == State.MOVING and velocity.length() > 1.0
+
+
+func is_underwater() -> bool:
+	if unit_id.to_lower().contains("underwater"):
+		return true
+	for tag in _custom_tags:
+		var text := str(tag).to_lower()
+		if text.contains("underwater") or text.contains("水下"):
+			return true
+	return false
+
+
+func is_flying() -> bool:
+	if unit_tag == 1:
+		return true
+	for tag in _custom_tags:
+		var text := str(tag).to_upper()
+		if text == "AIR" or text == "AIRFORCE":
+			return true
+	return false
+
+
+func is_over_water() -> bool:
+	if _map_data == null:
+		return false
+	var cell := _map_data.world_to_cell(global_position)
+	if not _map_data.in_bounds(cell.x, cell.y):
+		return false
+	return not _map_data.is_walkable(cell.x, cell.y)
+
+
 func set_show_range(value: bool) -> void:
 	if _show_range == value:
 		return
