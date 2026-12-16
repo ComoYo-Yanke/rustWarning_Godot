@@ -107,24 +107,29 @@ func reset_credits(amount: int = STARTING_CREDITS) -> void:
 
 
 func get_resource(resource_id: String) -> float:
-	return float(resources.get(resource_id, 0.0))
+	var key := _canonical_resource_key(resource_id)
+	return float(resources.get(key, 0.0))
 
 
 func add_resource(resource_id: String, amount: float) -> void:
 	if resource_id.is_empty() or is_zero_approx(amount):
 		return
-	resources[resource_id] = maxf(0.0, get_resource(resource_id) + amount)
-	_notify_resource_change(resource_id)
+	var key := _canonical_resource_key(resource_id)
+	resources[key] = maxf(0.0, get_resource(key) + amount)
+	_notify_resource_change(key)
 
 
-func add_resources(amounts: Dictionary) -> void:
+func add_resources(amounts: Dictionary, allow_negative: bool = false) -> void:
 	var credits_changed_flag := false
 	for resource_id in amounts.keys():
-		var key := str(resource_id)
+		var key := _canonical_resource_key(str(resource_id))
 		var amount := float(amounts[resource_id])
 		if key.is_empty() or is_zero_approx(amount):
 			continue
-		resources[key] = maxf(0.0, get_resource(key) + amount)
+		var new_value := get_resource(key) + amount
+		if not allow_negative:
+			new_value = maxf(0.0, new_value)
+		resources[key] = new_value
 		if key == "credits":
 			credits_changed_flag = true
 	if credits_changed_flag:
@@ -147,7 +152,7 @@ func spend_resources(cost: Dictionary) -> bool:
 
 	var credits_changed_flag := false
 	for resource_id in cost.keys():
-		var key := str(resource_id)
+		var key := _canonical_resource_key(str(resource_id))
 		var amount := float(cost[resource_id])
 		if amount <= 0.0:
 			continue
@@ -160,6 +165,21 @@ func spend_resources(cost: Dictionary) -> bool:
 		credits_changed.emit(credits)
 	resources_changed.emit()
 	return true
+
+
+func _canonical_resource_key(resource_id: String) -> String:
+	if resources.has(resource_id):
+		return resource_id
+	var lower := resource_id.to_lower()
+	for existing in resources.keys():
+		if str(existing).to_lower() == lower:
+			return str(existing)
+	var unit_db := get_node_or_null("/root/UnitDB")
+	if unit_db != null and unit_db.has_method("get_resource_ids"):
+		for rid in unit_db.call("get_resource_ids"):
+			if str(rid).to_lower() == lower:
+				return str(rid)
+	return lower
 
 
 func scale_cost(cost: Dictionary, multiplier: float) -> Dictionary:
@@ -196,7 +216,8 @@ func can_afford(amount: int) -> bool:
 
 
 func _notify_resource_change(resource_id: String) -> void:
-	if resource_id == "credits":
+	var key := _canonical_resource_key(resource_id)
+	if key == "credits":
 		credits = int(floor(get_resource("credits")))
 		credits_changed.emit(credits)
 	resources_changed.emit()

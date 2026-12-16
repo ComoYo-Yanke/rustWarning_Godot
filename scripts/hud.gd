@@ -137,7 +137,8 @@ func _refresh_funds() -> void:
 	if income != _displayed_income or credits != _displayed_credits:
 		_displayed_credits = credits
 		_displayed_income = income
-		funds_label.text = "%d (+%d)" % [credits, income]
+		var sign_text := "+" if income >= 0 else ""
+		funds_label.text = "%d (%s%d)" % [credits, sign_text, income]
 
 	_refresh_affordability()
 
@@ -150,6 +151,9 @@ func _compute_resource_incomes() -> Dictionary:
 		if unit.has_method("is_alive") and not bool(unit.call("is_alive")):
 			continue
 		if bool(unit.get("is_building")) and not bool(unit.get("is_constructed")):
+			continue
+		var active_expr := str(unit.get("generation_active_expr"))
+		if not active_expr.is_empty() and not UnitDB.evaluate_logic(unit, active_expr, true):
 			continue
 		var interval := float(unit.get("generation_interval"))
 		if interval <= 0.0:
@@ -186,7 +190,7 @@ func _refresh_extra_resources(incomes: Dictionary) -> void:
 		if bool(resource.get("hidden", false)):
 			continue
 		var amount := GameState.get_resource(id)
-		var income := float(incomes.get(id, 0.0))
+		var income := _income_lookup(incomes, id)
 		if not bool(resource.get("display_when_zero", false)) \
 			and is_zero_approx(amount) and is_zero_approx(income):
 			continue
@@ -233,13 +237,23 @@ func _refresh_extra_resources(incomes: Dictionary) -> void:
 				continue
 			var rounded := bool(resource.get("display_rounded_down", false))
 			var amount_text := _format_resource_number(GameState.get_resource(id), rounded)
-			var income := float(incomes.get(id, 0.0))
+			var income := _income_lookup(incomes, id)
 			var sign_text := "+" if income >= 0.0 else ""
 			value_label.text = "%s (%s%s)" % [
 				amount_text,
 				sign_text,
 				_format_resource_number(income, rounded)
 			]
+
+
+func _income_lookup(incomes: Dictionary, resource_id: String) -> float:
+	if incomes.has(resource_id):
+		return float(incomes[resource_id])
+	var lower := resource_id.to_lower()
+	for key in incomes.keys():
+		if str(key).to_lower() == lower:
+			return float(incomes[key])
+	return 0.0
 
 
 func _format_resource_number(value: float, rounded: bool) -> String:
@@ -474,10 +488,14 @@ func _build_unit_stat_rows(unit) -> Array:
 		rows.append(["攻击", "无"])
 
 	if is_building:
-		var footprint := maxi(1, int(data.get("footprint", 1)))
-		rows.append(["占地 / 质量", "%d×%d 格 / %s" % [
-			footprint, footprint, _fmt_number(float(unit.get("mass")))
-		]])
+		rows.append(["碰撞范围", "%s 格" % UnitDB.cell_rect_text(data.get("footprint_cells", []))])
+		rows.append(["占用空间", "%s 格" % UnitDB.cell_rect_text(
+			data.get("construction_footprint_cells", [])
+		)])
+		rows.append(["显示框", "%s 格" % UnitDB.cell_rect_text(
+			data.get("display_footprint_cells", [])
+		)])
+		rows.append(["质量", _fmt_number(float(unit.get("mass")))])
 		if not bool(unit.get("is_constructed")):
 			rows.append(["建造进度", "%d%%" % roundi(
 				clampf(float(unit.get("construction_progress")), 0.0, 1.0) * 100.0
@@ -1203,8 +1221,11 @@ func _unit_summary_text(unit_id: String) -> String:
 			_fmt_number(float(data.get("attack_cooldown", 1.0)))
 		])
 	if is_building:
-		var footprint := maxi(1, int(data.get("footprint", 1)))
-		parts.append("占地 %d×%d" % [footprint, footprint])
+		parts.append("碰撞范围 %s · 占用空间 %s · 显示框 %s" % [
+			UnitDB.cell_rect_text(data.get("footprint_cells", [])),
+			UnitDB.cell_rect_text(data.get("construction_footprint_cells", [])),
+			UnitDB.cell_rect_text(data.get("display_footprint_cells", []))
+		])
 		if float(data.get("build_speed", 0.0)) > 0.0:
 			parts.append("建造耗时 %.1fs" % float(data.get("build_speed", 0.0)))
 	parts.append("质量 %s" % _fmt_number(float(data.get("mass", 0.0))))

@@ -63,6 +63,9 @@ const PUSH_SPEED := 80.0
 @export var is_building: bool = false
 @export var is_builder: bool = false
 @export var footprint: int = 1
+@export var footprint_cells: Array = [0, 0, 0, 0]
+@export var construction_footprint_cells: Array = [0, 0, 0, 0]
+@export var display_footprint_cells: Array = [0, 0, 0, 0]
 @export var can_attack: bool = true
 @export var can_build: bool = false
 @export var build_options: Array = []
@@ -94,6 +97,14 @@ var _custom_tags: Array = []
 
 # General resource / energy configuration from INI.
 var generation_resources: Dictionary = {}
+var generation_active_expr: String = ""
+var borrow_resources_alive: Dictionary = {}
+var borrow_resources_built: Dictionary = {}
+var _borrow_alive_applied: Dictionary = {}
+var _borrow_built_applied: Dictionary = {}
+var ui_target_radius: float = 30.0
+var building_selection_offset: float = 0.0
+var building_footprint_offset: Vector2 = Vector2(10.0, 10.0)
 var energy_max: float = 0.0
 var current_energy: float = 0.0
 var energy_regen: float = 0.0
@@ -164,6 +175,7 @@ func _ready() -> void:
 	current_hp = max_hp
 	current_shield = 0.0 if start_shield_at_zero else max_shield
 	current_energy = energy_max * clampf(energy_start_pct, 0.0, 1.0)
+	refresh_resource_borrow()
 
 	if player_controlled:
 		add_to_group("player_units")
@@ -218,6 +230,16 @@ func _apply_unit_data() -> void:
 	is_building = _as_bool(data.get("isBuilding", is_building))
 	is_builder = _as_bool(data.get("isBuilder", is_builder))
 	footprint = int(data.get("footprint", footprint))
+	footprint_cells = _normalize_footprint_cells(data.get("footprint_cells", [0, 0, 0, 0]))
+	construction_footprint_cells = _normalize_footprint_cells(
+		data.get("construction_footprint_cells", footprint_cells)
+	)
+	display_footprint_cells = _normalize_footprint_cells(
+		data.get("display_footprint_cells", construction_footprint_cells)
+	)
+	var fp_dims := UnitDB.cell_rect_size(footprint_cells)
+	if fp_dims != Vector2i.ZERO:
+		footprint = maxi(maxi(fp_dims.x, fp_dims.y), 1)
 	can_attack = _as_bool(data.get("canAttack", can_attack))
 	build_range = float(data.get("buildRange", build_range))
 	build_rate = float(data.get("buildRate", build_rate))
@@ -238,6 +260,11 @@ func _apply_unit_data() -> void:
 		generation_resources = generated_value.duplicate()
 	else:
 		generation_resources = {}
+	generation_active_expr = str(data.get("generation_active_expr", ""))
+	var borrow_alive = data.get("borrow_resources_alive", {})
+	borrow_resources_alive = borrow_alive.duplicate() if borrow_alive is Dictionary else {}
+	var borrow_built = data.get("borrow_resources_built", {})
+	borrow_resources_built = borrow_built.duplicate() if borrow_built is Dictionary else {}
 
 	energy_max = float(data.get("energy_max", energy_max))
 	energy_regen = float(data.get("energy_regen", energy_regen))
@@ -249,6 +276,11 @@ func _apply_unit_data() -> void:
 	energy_display_name = str(data.get("energy_display_name", energy_display_name))
 	health_bar_offset_y = float(data.get("health_bar_offset_y", health_bar_offset_y))
 	display_radius = float(data.get("display_radius", display_radius))
+	ui_target_radius = float(data.get("ui_target_radius", display_radius))
+	building_selection_offset = float(data.get("building_selection_offset", building_selection_offset))
+	var b_offset = data.get("building_to_footprint_offset", building_footprint_offset)
+	if b_offset is Vector2:
+		building_footprint_offset = b_offset
 	attack_range = float(data.get("attack_range", attack_range))
 	attack_cooldown = float(data.get("attack_cooldown", attack_cooldown))
 	attack_damage = float(data.get("attack_damage", attack_damage))
@@ -270,6 +302,12 @@ func _as_bool(value) -> bool:
 	if value is bool:
 		return value
 	return str(value).strip_edges().to_lower() in ["true", "1", "yes"]
+
+
+func _normalize_footprint_cells(value) -> Array:
+	if value is Array and value.size() >= 4:
+		return [int(value[0]), int(value[1]), int(value[2]), int(value[3])]
+	return [0, 0, 0, 0]
 
 
 ## Builds sprites, turret, muzzle, build beam and collision shape from the INI.
@@ -331,14 +369,26 @@ func _build_visuals() -> void:
 
 	var collision := _ensure_collision()
 	if is_building:
-		var side := float(MapDataScript.TILE_SIZE * maxi(footprint, 1))
-		var rectangle := RectangleShape2D.new()
-		rectangle.size = Vector2(side, side)
-		collision.shape = rectangle
+		# The collision box uses the asymmetric footprint offsets that are
+		# relative to the anchor cell centre; inverted/empty footprints mean
+		# the building does not block units at all.
+		var local_rect := UnitDB.footprint_local_rect(footprint_cells)
+		if local_rect.size.x <= 0.0 or local_rect.size.y <= 0.0:
+			collision.shape = null
+			collision.position = Vector2.ZERO
+			collision.disabled = true
+		else:
+			var rectangle := RectangleShape2D.new()
+			rectangle.size = local_rect.size
+			collision.shape = rectangle
+			collision.position = local_rect.position + local_rect.size * 0.5
+			collision.disabled = false
 	else:
 		var circle := CircleShape2D.new()
 		circle.radius = maxf(6.0, float(graphics.get("radius", 18.0)))
 		collision.shape = circle
+		collision.position = Vector2.ZERO
+		collision.disabled = false
 
 
 func _ensure_sprite(node_name: String) -> Sprite2D:
@@ -440,6 +490,76 @@ func is_selected() -> bool:
 
 func is_alive() -> bool:
 	return _state != State.DEAD
+
+
+func get_display_world_rect() -> Rect2:
+	if not is_building:
+		var r := maxf(maxf(display_radius, ui_target_radius), 8.0)
+		return Rect2(global_position - Vector2(r, r), Vector2(r * 2.0, r * 2.0))
+	var rect := UnitDB.footprint_world_rect(display_footprint_cells, global_position)
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+		var fallback := maxf(display_radius, 8.0)
+		rect = Rect2(global_position - Vector2(fallback, fallback), Vector2(fallback * 2.0, fallback * 2.0))
+	if not is_zero_approx(building_selection_offset):
+		rect = rect.grow(building_selection_offset)
+	return rect
+
+
+func get_footprint_world_cells(kind: String = "collision") -> Array:
+	if _map_data == null:
+		return []
+	var cells: Array = footprint_cells
+	if kind == "construction":
+		cells = construction_footprint_cells
+	elif kind == "display":
+		cells = display_footprint_cells
+	return UnitDB.footprint_world_cells(cells, _map_data.world_to_cell(global_position))
+
+
+## Applies/releases borrowResourcesWhileAlive and borrowResourcesWhileBuilt.
+## A borrow value v removes v from the pool while active and returns it later;
+## negative values therefore grant resources while the unit/building exists.
+func refresh_resource_borrow() -> void:
+	if team != 0:
+		release_resource_borrows()
+		return
+	_borrow_alive_applied = _update_borrow_slot(_borrow_alive_applied, borrow_resources_alive)
+	var desired_built: Dictionary = {}
+	if is_building and is_constructed:
+		desired_built = borrow_resources_built
+	_borrow_built_applied = _update_borrow_slot(_borrow_built_applied, desired_built)
+
+
+func release_resource_borrows() -> void:
+	if not _borrow_alive_applied.is_empty():
+		GameState.add_resources(_borrow_alive_applied, true)
+		_borrow_alive_applied = {}
+	if not _borrow_built_applied.is_empty():
+		GameState.add_resources(_borrow_built_applied, true)
+		_borrow_built_applied = {}
+
+
+func _update_borrow_slot(current: Dictionary, desired: Dictionary) -> Dictionary:
+	if _borrow_dicts_equal(current, desired):
+		return current
+	if not current.is_empty():
+		GameState.add_resources(current, true)
+	if desired.is_empty():
+		return {}
+	var delta: Dictionary = {}
+	for resource_id in desired.keys():
+		delta[resource_id] = -float(desired[resource_id])
+	GameState.add_resources(delta, true)
+	return desired.duplicate()
+
+
+func _borrow_dicts_equal(a: Dictionary, b: Dictionary) -> bool:
+	if a.size() != b.size():
+		return false
+	for key in a.keys():
+		if not b.has(key) or not is_equal_approx(float(a[key]), float(b[key])):
+			return false
+	return true
 
 
 func is_attacking() -> bool:
@@ -725,16 +845,12 @@ func _build_blocking_cells() -> Array:
 			continue
 
 		var center := _map_data.world_to_cell(other.global_position)
-		cells.append(center)
-
-		var footprint := maxi(1, int(other.get("footprint")))
-		if footprint > 1:
-			var half := int((footprint - 1) * 0.5)
-			for oy in range(-half, half + 1):
-				for ox in range(-half, half + 1):
-					if ox == 0 and oy == 0:
-						continue
-					cells.append(center + Vector2i(ox, oy))
+		var other_cells = other.get("footprint_cells")
+		if other_cells is Array and other_cells.size() >= 4:
+			for cell in UnitDB.footprint_world_cells(other_cells, center):
+				cells.append(cell)
+		else:
+			cells.append(center)
 
 	return cells
 
@@ -1469,6 +1585,7 @@ func add_construction_progress(amount: float) -> void:
 	if construction_progress >= 1.0:
 		is_constructed = true
 		set_construction_alpha(1.0)
+		refresh_resource_borrow()
 		construction_finished.emit(self)
 	queue_redraw()
 
@@ -1634,6 +1751,9 @@ func _process_building(delta: float) -> void:
 		generation_resources = {"credits": float(generation_credits)}
 	if generation_resources.is_empty():
 		return
+	if not UnitDB.evaluate_logic(self, generation_active_expr, true):
+		_income_timer = 0.0
+		return
 
 	var interval := maxf(generation_interval, 0.1)
 	_income_timer += delta
@@ -1772,6 +1892,7 @@ func _die() -> void:
 		return
 
 	_state = State.DEAD
+	release_resource_borrows()
 	_selected = false
 	_has_target = false
 	velocity = Vector2.ZERO
@@ -1888,11 +2009,14 @@ func _draw() -> void:
 
 	var indicator_color := Color(0.25, 1.0, 0.45, 0.8)
 	if is_building:
-		var side := float(MapDataScript.TILE_SIZE * maxi(footprint, 1))
-		var half := side * 0.5
-		var frame := Rect2(-half, -half, side, side)
-		draw_rect(frame, Color(0.25, 1.0, 0.45, 0.08), true)
-		draw_rect(frame, indicator_color, false, 2.0)
+		# Visible selection frame uses displayFootprint (defaults to the
+		# occupancy footprint), entirely separate from collision footprint.
+		var frame := UnitDB.footprint_local_rect(display_footprint_cells)
+		if not is_zero_approx(building_selection_offset):
+			frame = frame.grow(building_selection_offset)
+		if frame.size.x > 0.0 and frame.size.y > 0.0:
+			draw_rect(frame, Color(0.25, 1.0, 0.45, 0.08), true)
+			draw_rect(frame, indicator_color, false, 2.0)
 	else:
 		draw_arc(Vector2.ZERO, maxf(12.0, display_radius), 0.0, TAU, 48, indicator_color, 2.0)
 		draw_circle(Vector2.ZERO, 2.0, indicator_color)

@@ -12,6 +12,7 @@ extends Node
 
 const MODS_ROOT := "res://mods"
 const UNIT_SCENE_PATH := "res://Unit.tscn"
+const CELL_SIZE := 40.0
 
 var _units: Dictionary = {}
 var _resources: Dictionary = {}
@@ -407,7 +408,28 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 			derived_build.append(option_id)
 	data["builder_can_build"] = derived_build
 	data["build_speed"] = _parse_duration(core.get("buildSpeed", ""))
-	data["footprint"] = _parse_footprint(core.get("footprint", 1))
+	# Three different building areas from the original code table:
+	#   footprint             -> collision with units / path blocking
+	#   constructionFootprint -> occupancy space that blocks other buildings
+	#   displayFootprint      -> visible selection / placement frame
+	var footprint_cells := _parse_cell_rect(core.get("footprint", "0,0,0,0"), [0, 0, 0, 0])
+	var construction_cells: Array
+	if core.has("constructionFootprint"):
+		construction_cells = _parse_cell_rect(core.get("constructionFootprint"), footprint_cells)
+	elif _cell_rect_is_empty(footprint_cells):
+		construction_cells = [0, 0, 0, 0]
+	else:
+		construction_cells = footprint_cells.duplicate()
+	var display_cells: Array
+	if core.has("displayFootprint"):
+		display_cells = _parse_cell_rect(core.get("displayFootprint"), construction_cells)
+	else:
+		display_cells = construction_cells.duplicate()
+	data["footprint_cells"] = footprint_cells
+	data["construction_footprint_cells"] = construction_cells
+	data["display_footprint_cells"] = display_cells
+	var fp_dims := cell_rect_size(footprint_cells)
+	data["footprint"] = maxi(maxi(fp_dims.x, fp_dims.y), 1)
 	data["buildRange"] = _as_float(core.get("buildRange", 300.0))
 	data["buildRate"] = _as_float(core.get("buildRate", 0.35))
 	data["buildContactRange"] = _as_float(core.get("buildContactRange", 80.0))
@@ -431,9 +453,28 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 		if not core.has("generation_delay"):
 			data["generation_delay"] = 40.0 / 60.0
 	data["generation_resources"] = generated
+	data["generation_active_expr"] = str(core.get("generation_active", "")).strip_edges()
+	# borrowResourcesWhileAlive / WhileBuilt: borrow resources from the global
+	# pool while the unit exists (or once a building is finished), returning
+	# them on destruction. A borrow value of -1 grants +1 (e.g. beeHomeCount),
+	# +1 consumes 1 (e.g. an aircraft taking one plant slot).
+	data["borrow_resources_alive"] = _parse_resource_amounts(
+		core.get("borrowResourcesWhileAlive", "")
+	)
+	data["borrow_resources_built"] = _parse_resource_amounts(
+		core.get("borrowResourcesWhileBuilt", "")
+	)
 	data["health_bar_offset_y"] = _as_float(graphics.get("healthBarOffsetY", core.get("healthBarOffsetY", 34.0)))
 	data["radius"] = _as_float(core.get("radius", 18.0))
 	data["display_radius"] = _as_float(core.get("displayRadius", data["radius"] + 8.0))
+	data["ui_target_radius"] = _as_float(
+		core.get("uiTargetRadius", data["display_radius"])
+	)
+	data["building_selection_offset"] = _as_float(core.get("buildingSelectionOffset", 0.0))
+	data["building_to_footprint_offset"] = Vector2(
+		_as_float(core.get("buildingToFootprintOffsetX", 10.0)),
+		_as_float(core.get("buildingToFootprintOffsetY", 10.0))
+	)
 	data["tags"] = _split_list(core.get("tags", ""))
 	data["aliases"] = _split_list(core.get("aliases", core.get("alias", "")))
 	data["builtBy"] = _split_list(core.get("builtBy", ""))
@@ -1461,15 +1502,95 @@ func create_unit_node(unit_id: String) -> CharacterBody2D:
 
 # --- helpers ----------------------------------------------------------------
 
-func _parse_footprint(value) -> int:
-	var parts := _split_list(str(value))
-	if parts.size() == 4:
-		var left := int(parts[0])
-		var top := int(parts[1])
-		var right := int(parts[2])
-		var bottom := int(parts[3])
-		return maxi(maxi(right - left + 1, bottom - top + 1), 1)
-	return maxi(_as_int(value), 1)
+## Parses a footprint value. Four comma values are cell offsets relative to
+## the anchor cell (left, top, right, bottom); an inverted rectangle (right <
+## left or bottom < top) is a valid empty footprint. A single integer is a
+## centred square with that side length in cells.
+func _parse_cell_rect(value, default_rect: Array = [0, 0, 0, 0]) -> Array:
+	var text := str(value).strip_edges()
+	if text.is_empty() or text.to_lower() == "none":
+		return default_rect.duplicate()
+	var parts: Array = []
+	for part in text.split(",", false):
+		var trimmed := part.strip_edges()
+		if not trimmed.is_empty():
+			parts.append(trimmed)
+	if parts.size() >= 4:
+		return [int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])]
+	if parts.size() == 1:
+		var side := maxi(1, int(float(parts[0])))
+		var half := int((side - 1) / 2)
+		var left := -half
+		var top := -half
+		return [left, top, left + side - 1, top + side - 1]
+	return default_rect.duplicate()
+
+
+func _cell_rect_is_empty(cells) -> bool:
+	if not (cells is Array) or cells.size() < 4:
+		return true
+	return int(cells[2]) < int(cells[0]) or int(cells[3]) < int(cells[1])
+
+
+func cell_rect_is_empty(cells) -> bool:
+	return _cell_rect_is_empty(cells)
+
+
+func cell_rect_size(cells) -> Vector2i:
+	if not (cells is Array) or cells.size() < 4:
+		return Vector2i.ZERO
+	if _cell_rect_is_empty(cells):
+		return Vector2i.ZERO
+	return Vector2i(
+		int(cells[2]) - int(cells[0]) + 1,
+		int(cells[3]) - int(cells[1]) + 1
+	)
+
+
+func cell_rect_text(cells) -> String:
+	var dims := cell_rect_size(cells)
+	if dims == Vector2i.ZERO:
+		return "无"
+	return "%d×%d" % [dims.x, dims.y]
+
+
+## Converts a cell-offset footprint to a local pixel rect relative to the
+## anchor cell's centre. Cell offset 0 spans [-20, 20] with a 40px grid.
+func footprint_local_rect(cells, offset_px: Vector2 = Vector2.ZERO) -> Rect2:
+	if _cell_rect_is_empty(cells):
+		return Rect2()
+	var left := (float(int(cells[0])) - 0.5) * CELL_SIZE
+	var top := (float(int(cells[1])) - 0.5) * CELL_SIZE
+	var right := (float(int(cells[2])) + 0.5) * CELL_SIZE
+	var bottom := (float(int(cells[3])) + 0.5) * CELL_SIZE
+	return Rect2(Vector2(left, top) + offset_px, Vector2(right - left, bottom - top))
+
+
+func footprint_world_rect(cells, anchor_world: Vector2, offset_px: Vector2 = Vector2.ZERO) -> Rect2:
+	var local := footprint_local_rect(cells, offset_px)
+	if local.size.x <= 0.0 or local.size.y <= 0.0:
+		return Rect2()
+	return Rect2(anchor_world + local.position, local.size)
+
+
+func footprint_world_cells(cells, anchor_cell: Vector2i) -> Array:
+	var result: Array = []
+	if _cell_rect_is_empty(cells):
+		return result
+	for y in range(int(cells[1]), int(cells[3]) + 1):
+		for x in range(int(cells[0]), int(cells[2]) + 1):
+			result.append(anchor_cell + Vector2i(x, y))
+	return result
+
+
+func footprint_contains_cell(cells, anchor_cell: Vector2i, world_cell: Vector2i) -> bool:
+	if _cell_rect_is_empty(cells):
+		return false
+	var delta := world_cell - anchor_cell
+	return (
+		delta.x >= int(cells[0]) and delta.x <= int(cells[2])
+		and delta.y >= int(cells[1]) and delta.y <= int(cells[3])
+	)
 
 
 func _split_list(value) -> Array:
@@ -1484,7 +1605,10 @@ func _split_list(value) -> Array:
 ## Parses "credits=3, gold=20" style resource amounts.
 func _parse_resource_amounts(value) -> Dictionary:
 	var result: Dictionary = {}
-	for part in str(value).split(",", false):
+	var text_value := str(value).strip_edges()
+	if text_value.is_empty():
+		return result
+	for part in text_value.split(",", false):
 		var text := part.strip_edges()
 		if text.is_empty():
 			continue

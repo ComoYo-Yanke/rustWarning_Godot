@@ -207,6 +207,8 @@ func create_enemy_construction_site(building_id: String, cell: Vector2i) -> Node
 	building.construction_paid = true
 	building.construction_progress = 0.0
 	building.set_construction_alpha(0.22)
+	if building.has_method("refresh_resource_borrow"):
+		building.refresh_resource_borrow()
 	return building
 
 
@@ -313,19 +315,10 @@ func _place_building_at_world(world_position: Vector2, quiet: bool) -> bool:
 		return false
 
 	var cell := map.world_to_cell(world_position)
-	var building_center := map.cell_to_world_center(cell)
-
-	if not map.in_bounds(cell.x, cell.y) or not map.is_buildable(cell.x, cell.y):
+	var check := _check_building_placement(_placing_building_id, cell, builders, true)
+	if not bool(check.get("ok", false)):
 		if not quiet:
-			hud.set_status("无法在此建造")
-		return false
-	if not _has_builder_in_range(builders, building_center):
-		if not quiet:
-			hud.set_status("超出建造范围")
-		return false
-	if _is_cell_occupied(cell):
-		if not quiet:
-			hud.set_status("该位置已被占用")
+			hud.set_status(str(check.get("reason", "无法在此建造")))
 		return false
 
 	var building_id := _placing_building_id
@@ -339,6 +332,8 @@ func _place_building_at_world(world_position: Vector2, quiet: bool) -> bool:
 	building.construction_paid = false
 	building.construction_progress = 0.0
 	building.set_construction_alpha(0.22)
+	if building.has_method("refresh_resource_borrow"):
+		building.refresh_resource_borrow()
 	for builder in builders:
 		builder.enqueue_build(building)
 
@@ -428,7 +423,9 @@ func _prepare_placement_preview(building_id: String) -> void:
 		placement_ghost_top.texture = null
 		placement_ghost_top.visible = false
 
-	placement_footprint.set_footprint(int(UnitDB.get_data(building_id).get("footprint", 1)))
+	placement_footprint.set_footprint_cells(
+		UnitDB.get_data(building_id).get("display_footprint_cells", [0, 0, 0, 0])
+	)
 
 
 func _update_placement_preview(screen_position: Vector2) -> void:
@@ -454,11 +451,8 @@ func _update_placement_preview(screen_position: Vector2) -> void:
 		return
 
 	var cell_center := map.cell_to_world_center(cell)
-	var valid := (
-		map.is_buildable(cell.x, cell.y)
-		and _has_builder_in_range(builders, cell_center)
-		and not _is_cell_occupied(cell)
-	)
+	var check := _check_building_placement(_placing_building_id, cell, builders, true)
+	var valid := bool(check.get("ok", false))
 
 	placement_preview.position = cell_center
 	placement_preview.visible = true
@@ -749,6 +743,8 @@ func _convert_unit(old_unit, new_unit_id: String) -> Node:
 	else:
 		new_unit.is_constructed = true
 	new_unit.construction_paid = true
+	if new_unit.has_method("refresh_resource_borrow"):
+		new_unit.refresh_resource_borrow()
 
 	new_unit.current_hp = maxf(1.0, new_unit.max_hp * hp_ratio)
 	if new_unit.max_shield > 0.0:
@@ -762,6 +758,8 @@ func _convert_unit(old_unit, new_unit_id: String) -> Node:
 		new_unit.set_selected(true)
 
 	# Remove the old definition without triggering normal death/game-over logic.
+	if old_unit.has_method("release_resource_borrows"):
+		old_unit.release_resource_borrows()
 	old_unit.set_selected(false)
 	for i in range(_selected_units.size()):
 		if _selected_units[i] == old_unit:
@@ -783,10 +781,9 @@ func _on_production_completed(building: Node, unit_id: String) -> void:
 
 	# Spawn at the bottom edge of the building, then walk out downward unless a
 	# rally point has been set for this building.
-	var footprint := maxi(1, int(building.get("footprint")))
-	var exit_world: Vector2 = building.global_position + Vector2(
-		0.0, float(MapDataScript.TILE_SIZE) * float(footprint) * 0.5 + 6.0
-	)
+	var footprint_rect := UnitDB.footprint_local_rect(building.get("footprint_cells"))
+	var exit_bottom := footprint_rect.end.y if footprint_rect.size.y > 0.0 else 20.0
+	var exit_world: Vector2 = building.global_position + Vector2(0.0, exit_bottom + 6.0)
 	var cell := _find_exit_cell(exit_world)
 	if cell.x < 0:
 		if controlled:
@@ -838,11 +835,105 @@ func _on_construction_finished(building: Node) -> void:
 
 
 
+## World-space cells of one of a unit's footprint definitions.
+func _unit_footprint_world_cells(unit, field: String) -> Array:
+	if unit == null or not is_instance_valid(unit):
+		return []
+	var cells = unit.get(field)
+	if cells is Array and cells.size() >= 4:
+		return UnitDB.footprint_world_cells(cells, map.world_to_cell(unit.global_position))
+	# Legacy fallback for units created without footprint cell data.
+	var side := maxi(1, int(unit.get("footprint")))
+	var anchor := map.world_to_cell(unit.global_position)
+	var result: Array = []
+	var half := int((side - 1) / 2)
+	for oy in range(-half, side - half):
+		for ox in range(-half, side - half):
+			result.append(anchor + Vector2i(ox, oy))
+	return result
+
+
+func _building_area_free(anchor_cell: Vector2i, construction_cells: Array, collision_cells: Array) -> bool:
+	var occupied_cells: Dictionary = {}
+	for c in UnitDB.footprint_world_cells(construction_cells, anchor_cell):
+		occupied_cells[c] = true
+	if occupied_cells.is_empty():
+		occupied_cells[anchor_cell] = true
+
+	for unit in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(unit) or not unit.has_method("is_alive") or not unit.is_alive():
+			continue
+		if bool(unit.get("is_building")):
+			# Building occupancy (constructionFootprint) blocks other buildings;
+			# units may still walk through this area.
+			var existing_cells := _unit_footprint_world_cells(unit, "construction_footprint_cells")
+			if existing_cells.is_empty():
+				existing_cells = _unit_footprint_world_cells(unit, "footprint_cells")
+			for c in existing_cells:
+				if occupied_cells.has(c):
+					return false
+		else:
+			var unit_cell := map.world_to_cell(unit.global_position)
+			if occupied_cells.has(unit_cell):
+				return false
+			if UnitDB.footprint_contains_cell(collision_cells, anchor_cell, unit_cell):
+				return false
+	return true
+
+
+## Validates a building placement at an anchor cell. `check_range` is false
+## for the enemy commander (which only needs terrain/occupancy validity).
+func _check_building_placement(
+	building_id: String,
+	cell: Vector2i,
+	builders: Array,
+	check_range: bool = true
+) -> Dictionary:
+	var data := UnitDB.get_data(building_id)
+	if data.is_empty():
+		return {"ok": false, "reason": "建造失败"}
+	var footprint_cells = data.get("footprint_cells", [0, 0, 0, 0])
+	var construction_cells = data.get("construction_footprint_cells", footprint_cells)
+	if not (construction_cells is Array) or construction_cells.size() < 4:
+		construction_cells = [0, 0, 0, 0]
+
+	var terrain_cells: Dictionary = {}
+	# constructionFootprint defines the placement area (terrain + occupancy).
+	if construction_cells is Array and construction_cells.size() >= 4:
+		for c in UnitDB.footprint_world_cells(construction_cells, cell):
+			terrain_cells[c] = true
+	if terrain_cells.is_empty() and footprint_cells is Array and footprint_cells.size() >= 4:
+		for c in UnitDB.footprint_world_cells(footprint_cells, cell):
+			terrain_cells[c] = true
+	if terrain_cells.is_empty():
+		terrain_cells[cell] = true
+	for c in terrain_cells.keys():
+		if not map.in_bounds(c.x, c.y) or not map.is_buildable(c.x, c.y):
+			return {"ok": false, "reason": "无法在此建造"}
+
+	if check_range and not _has_builder_in_range(builders, map.cell_to_world_center(cell)):
+		return {"ok": false, "reason": "超出建造范围"}
+
+	if not _building_area_free(cell, construction_cells, footprint_cells):
+		return {"ok": false, "reason": "该位置已被占用"}
+	return {"ok": true, "reason": ""}
+
+
+## Public helper used by the enemy commander to test a full building footprint.
+func is_building_site_valid(building_id: String, cell: Vector2i) -> bool:
+	var check := _check_building_placement(building_id, cell, [], false)
+	return bool(check.get("ok", false))
+
+
 func _is_cell_occupied(cell: Vector2i) -> bool:
 	for unit in get_tree().get_nodes_in_group("units"):
 		if not is_instance_valid(unit):
 			continue
-		if map.world_to_cell(unit.global_position) == cell:
+		if bool(unit.get("is_building")):
+			# Only the collision footprint blocks units / spawn cells.
+			if _unit_footprint_world_cells(unit, "footprint_cells").has(cell):
+				return true
+		elif map.world_to_cell(unit.global_position) == cell:
 			return true
 	return false
 
@@ -920,11 +1011,15 @@ func _finish_selection(screen_position: Vector2) -> void:
 				continue
 			if bool(unit.get("is_unselectable")):
 				continue
-			if not world_rect.has_point(unit.global_position):
-				continue
 			if bool(unit.get("is_building")):
+				# Buildings are selected by their visible displayFootprint frame.
+				var frame: Rect2 = unit.get_display_world_rect()
+				if frame.size.x <= 0.0 or frame.size.y <= 0.0 or not world_rect.intersects(frame):
+					continue
 				buildings.append(unit)
 			else:
+				if not world_rect.has_point(unit.global_position):
+					continue
 				mobile_units.append(unit)
 
 		# A box containing both buildings and units selects only the units.
@@ -978,7 +1073,11 @@ func _select_same_type_in_view(unit) -> void:
 			continue
 		if str(candidate.get("unit_id")) != unit_id:
 			continue
-		if not view_rect.has_point(candidate.global_position):
+		if bool(candidate.get("is_building")):
+			var frame: Rect2 = candidate.get_display_world_rect()
+			if frame.size.x <= 0.0 or frame.size.y <= 0.0 or not view_rect.intersects(frame):
+				continue
+		elif not view_rect.has_point(candidate.global_position):
 			continue
 		candidate.set_selected(true)
 		_selected_units.append(candidate)
@@ -988,38 +1087,60 @@ func _select_same_type_in_view(unit) -> void:
 	])
 
 
-func _find_player_unit_at(world_position: Vector2) -> Node2D:
-	var best: Node2D = null
-	var best_distance := 44.0
-
-	for unit in get_tree().get_nodes_in_group("player_units"):
-		if not is_instance_valid(unit) or not unit.is_alive():
-			continue
-		if bool(unit.get("is_unselectable")):
-			continue
-		var distance: float = unit.global_position.distance_to(world_position)
-		if distance < best_distance:
-			best = unit
-			best_distance = distance
-
-	return best
-
-
-func _find_enemy_unit_at(world_position: Vector2) -> Node2D:
-	var best: Node2D = null
-	var best_distance := 44.0
-
+func _find_unit_at(world_position: Vector2, player_only: bool) -> Node2D:
+	# Mobile units first (click on a unit in front of a building selects it).
+	var best_mobile: Node2D = null
+	var best_mobile_distance := 44.0
 	for unit in get_tree().get_nodes_in_group("units"):
 		if not is_instance_valid(unit) or not unit.is_alive():
 			continue
-		if unit.is_in_group("player_units"):
+		if player_only:
+			if not unit.is_in_group("player_units"):
+				continue
+			if bool(unit.get("is_unselectable")):
+				continue
+		elif unit.is_in_group("player_units"):
+			continue
+		if bool(unit.get("is_building")):
 			continue
 		var distance: float = unit.global_position.distance_to(world_position)
-		if distance < best_distance:
-			best = unit
-			best_distance = distance
+		if distance < best_mobile_distance:
+			best_mobile = unit
+			best_mobile_distance = distance
+	if best_mobile != null:
+		return best_mobile
 
-	return best
+	# Buildings are clickable inside their visible displayFootprint frame.
+	var best_building: Node2D = null
+	var best_building_distance := INF
+	for unit in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(unit) or not unit.is_alive():
+			continue
+		if player_only:
+			if not unit.is_in_group("player_units"):
+				continue
+			if bool(unit.get("is_unselectable")):
+				continue
+		elif unit.is_in_group("player_units"):
+			continue
+		if not bool(unit.get("is_building")):
+			continue
+		var frame: Rect2 = unit.get_display_world_rect()
+		if frame.size.x <= 0.0 or frame.size.y <= 0.0 or not frame.has_point(world_position):
+			continue
+		var distance: float = unit.global_position.distance_to(world_position)
+		if distance < best_building_distance:
+			best_building = unit
+			best_building_distance = distance
+	return best_building
+
+
+func _find_player_unit_at(world_position: Vector2) -> Node2D:
+	return _find_unit_at(world_position, true)
+
+
+func _find_enemy_unit_at(world_position: Vector2) -> Node2D:
+	return _find_unit_at(world_position, false)
 
 
 func _clear_selection() -> void:
@@ -1175,7 +1296,8 @@ func _find_damaged_friendly_building_at(world_position: Vector2) -> Node:
 			continue
 		if float(unit.get("current_hp")) >= float(unit.get("max_hp")):
 			continue
-		if unit.global_position.distance_to(world_position) <= 44.0:
+		var frame: Rect2 = unit.get_display_world_rect()
+		if frame.size.x > 0.0 and frame.size.y > 0.0 and frame.has_point(world_position):
 			return unit
 	return null
 
@@ -1188,7 +1310,8 @@ func _find_incomplete_friendly_building_at(world_position: Vector2) -> Node:
 			continue
 		if bool(unit.get("is_constructed")):
 			continue
-		if unit.global_position.distance_to(world_position) <= 44.0:
+		var frame: Rect2 = unit.get_display_world_rect()
+		if frame.size.x > 0.0 and frame.size.y > 0.0 and frame.has_point(world_position):
 			return unit
 	return null
 

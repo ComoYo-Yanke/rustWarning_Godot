@@ -85,9 +85,18 @@ default_enabled: true
 | `canGenerateCredits` | bool | 是否产资金 |
 | `generation_credits` | int | 每个周期的资金 |
 | `generation_delay` | float | 周期，单位秒 |
-| `generation_resources` | resources | `credits=3, materials=0.2` 形式的周期资源产出；裸数字默认为 credits；没有 `generation_delay` 时按原版默认 40 帧（约 0.667 秒）结算 |
-| `footprint` | int 或 4 个 int | 方形占地边数；也接受原版“左,上,右,下”四值 |
-| `radius` | float | 单位圆形碰撞半径 |
+| `generation_resources` | resources | `credits=3, materials=0.2` 形式的周期资源产出；裸数字默认为 credits；负数为消耗；没有 `generation_delay` 时按原版默认 40 帧（约 0.667 秒）结算 |
+| `generation_active` | logic | 资源产出生效条件，例如 `if not self.hp(lessThan=100)` |
+| `borrowResourcesWhileAlive` | resources | 单位存活期间向全局资源池借用：创建时扣除数值、销毁时归还；负数表示提供资源（如 `plant=-5` 提供 5 个飞机空位，`plant=1` 占用 1 个） |
+| `borrowResourcesWhileBuilt` | resources | 建筑建成期间借用/占用全局资源，建筑未完工或销毁时归还 |
+| `footprint` | int 或 4 个 int | **实际碰撞箱**（与单位碰撞、阻挡寻路），相对建筑锚点格的 `左,上,右,下` 格偏移；单个整数表示居中方形；右<左或下<上视为空（不阻挡单位） |
+| `constructionFootprint` | 4 个 int | **占用空间**（影响其他建筑的放置与地形校验，单位可以通过）；缺省沿用 `footprint` |
+| `displayFootprint` | 4 个 int | **显示框**（玩家看到的选择框/放置预览框）；缺省沿用 `constructionFootprint` |
+| `buildingSelectionOffset` | float | 显示框额外外扩/收缩的像素值（负数为收缩） |
+| `buildingToFootprintOffsetX/Y` | float | 建筑图像相对占地偏移（已解析保存，默认 10） |
+| `radius` | float | 单位实际碰撞/可选择半径 |
+| `displayRadius` | float | 选中单位时显示的圆圈半径（不影响实际碰撞） |
+| `uiTargetRadius` | float | 被攻击/回收等作为目标时使用的半径，默认等于 `displayRadius` |
 | `tags` | string(s) | 自定义标签组，逗号分隔，可多个 |
 
 ### [graphics] 图像与视觉
@@ -192,10 +201,10 @@ default_enabled: true
 - 本项目：1 格 = 40px，时间统一用秒。
 - 原表的 `moveSpeed` 等速度是“每帧像素”，复制到本项目不能直接照抄，需要按 40px 格子和 60 帧/秒换算。
 - 本项目实现的是上面列出的字段子集；原表其他字段先作为参考，使用前需要在 `UnitDB.gd` / `unit.gd` 里增加支持。
-- 建筑占地：`footprint` 在项目中按方形边长格数使用；也接受原版“左,上,右,下”四值并换算为方形。
+- 建筑三种范围互不相同：`footprint` 是阻挡单位的碰撞箱/寻路障碍，`constructionFootprint` 是阻止其他建筑放置的占用空间（单位可通过），`displayFootprint` 是选择框与放置预览显示的框；三者都按相对建筑锚点格的 `左,上,右,下` 解析，支持非对称与取反（空白）。
 - 所有单位/建筑共用唯一的通用 [Unit.tscn](Unit.tscn) 模板；`UnitDB.create_unit_node()` 实例化它，`unit.gd` 按 INI 生成全部子节点，不需要为每个单位建 `.tscn`。
 - 素材路径必须来自 ASSETS.md；不要引用原项目的 `.tsx` / `.tmx` / 旧 `.tscn`。
-- 尚未实现的原始字段：空中/水下移动、战争迷雾、运输、action/trigger 脚本、任意特效、自动建造、多资源全局账本、多炮塔。它们会作为数据保留参考，但当前运行时不会生效。
+- 尚未实现的原始字段：空中/水下移动、战争迷雾、运输、action/trigger 脚本、任意特效、自动建造、多炮塔。它们会作为数据保留参考，但当前运行时不会生效。
 
 ## 常用字段速查
 

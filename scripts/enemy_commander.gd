@@ -121,7 +121,7 @@ func _manage_construction() -> void:
 
 
 func _start_site(building_id: String, builder: Node) -> bool:
-	var cell := _find_build_cell()
+	var cell := _find_build_cell(building_id)
 	if cell.x < 0:
 		return false
 	if not _spend(UnitDB.get_price(building_id)):
@@ -157,13 +157,13 @@ func _reassign_builders() -> void:
 			idle.begin_build(building)
 
 
-func _find_build_cell() -> Vector2i:
+func _find_build_cell(building_id: String) -> Vector2i:
 	var base = _find_base()
 	if base == null:
 		return Vector2i(-1, -1)
 
 	var base_cell := _map.world_to_cell(base.global_position)
-	for radius in range(3, 11):
+	for radius in range(3, 13):
 		for oy in range(-radius, radius + 1):
 			for ox in range(-radius, radius + 1):
 				if maxi(absi(ox), absi(oy)) != radius:
@@ -171,10 +171,14 @@ func _find_build_cell() -> Vector2i:
 				var cell: Vector2i = base_cell + Vector2i(ox, oy)
 				if not _map.in_bounds(cell.x, cell.y):
 					continue
-				if not _map.is_buildable(cell.x, cell.y):
-					continue
-				if _cell_occupied(cell):
-					continue
+				if game_map != null and game_map.has_method("is_building_site_valid"):
+					if not bool(game_map.call("is_building_site_valid", building_id, cell)):
+						continue
+				else:
+					if not _map.is_buildable(cell.x, cell.y):
+						continue
+					if _cell_occupied(cell):
+						continue
 				return cell
 	return Vector2i(-1, -1)
 
