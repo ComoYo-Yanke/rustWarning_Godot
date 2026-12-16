@@ -8,9 +8,83 @@ signal resources_changed
 
 const STARTING_CREDITS := 500
 const EPSILON := 0.0001
+const DIFFICULTY_ORDER := ["easy", "normal", "hard", "nightmare"]
+
+# Pre-game match configuration (set in the lobby before starting the map).
+var starting_credits: int = STARTING_CREDITS
+var difficulty_id: String = "normal"
 
 var credits: int = STARTING_CREDITS
 var resources: Dictionary = {"credits": float(STARTING_CREDITS)}
+
+
+func get_difficulty_name(id: String) -> String:
+	match id:
+		"easy":
+			return "简单"
+		"hard":
+			return "困难"
+		"nightmare":
+			return "极难"
+		_:
+			return "普通"
+
+
+func get_difficulty_config(id: String = "") -> Dictionary:
+	var key := id if not id.is_empty() else difficulty_id
+	match key:
+		"easy":
+			return {
+				"id": "easy",
+				"name": "简单",
+				"description": "敌方初始资金 300 · 经济 ×0.7 · 进攻规模要求高",
+				"starting_credits": 300.0,
+				"income_multiplier": 0.7,
+				"decision_interval": 1.5,
+				"builder_target": 1,
+				"collector_target": 1,
+				"arsenal_target": 1,
+				"attack_threshold": 8,
+			}
+		"hard":
+			return {
+				"id": "hard",
+				"name": "困难",
+				"description": "敌方初始资金 1000 · 经济 ×1.35 · 建造与进攻更快",
+				"starting_credits": 1000.0,
+				"income_multiplier": 1.35,
+				"decision_interval": 0.75,
+				"builder_target": 2,
+				"collector_target": 3,
+				"arsenal_target": 2,
+				"attack_threshold": 4,
+			}
+		"nightmare":
+			return {
+				"id": "nightmare",
+				"name": "极难",
+				"description": "敌方初始资金 1500 · 经济 ×1.8 · 极速扩张与进攻",
+				"starting_credits": 1500.0,
+				"income_multiplier": 1.8,
+				"decision_interval": 0.5,
+				"builder_target": 3,
+				"collector_target": 3,
+				"arsenal_target": 3,
+				"attack_threshold": 3,
+			}
+		_:
+			return {
+				"id": "normal",
+				"name": "普通",
+				"description": "敌方初始资金 600 · 经济 ×1.0 · 标准节奏",
+				"starting_credits": 600.0,
+				"income_multiplier": 1.0,
+				"decision_interval": 1.0,
+				"builder_target": 2,
+				"collector_target": 2,
+				"arsenal_target": 2,
+				"attack_threshold": 5,
+			}
 
 
 func _ready() -> void:

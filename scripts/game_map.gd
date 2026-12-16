@@ -63,7 +63,7 @@ var _enemy_commander: Node = null
 
 
 func _ready() -> void:
-	GameState.reset_resources(500.0)
+	GameState.reset_resources(float(GameState.starting_credits))
 
 	map = MapDataScript.create_demo()
 	terrain.build(map)
@@ -95,7 +95,7 @@ func _ready() -> void:
 
 	_enemy_commander = EnemyCommanderScript.new()
 	add_child(_enemy_commander)
-	_enemy_commander.setup(self)
+	_enemy_commander.setup(self, GameState.difficulty_id)
 
 
 func _process(_delta: float) -> void:

@@ -9,6 +9,7 @@ extends Node
 const MapDataScript := preload("res://scripts/map_data.gd")
 
 @export var starting_credits := 600.0
+@export var income_multiplier := 1.0
 @export var decision_interval := 1.0
 @export var builder_target := 2
 @export var collector_target := 2
@@ -27,9 +28,17 @@ var _rally_point := Vector2.ZERO
 var _wave_active := false
 
 
-func setup(map_node: Node) -> void:
+func setup(map_node: Node, difficulty: String = "normal") -> void:
 	game_map = map_node
 	_map = game_map.map
+	var config: Dictionary = GameState.get_difficulty_config(difficulty)
+	starting_credits = float(config.get("starting_credits", starting_credits))
+	income_multiplier = float(config.get("income_multiplier", income_multiplier))
+	decision_interval = float(config.get("decision_interval", decision_interval))
+	builder_target = int(config.get("builder_target", builder_target))
+	collector_target = int(config.get("collector_target", collector_target))
+	arsenal_target = int(config.get("arsenal_target", arsenal_target))
+	attack_threshold = int(config.get("attack_threshold", attack_threshold))
 	_credits = starting_credits
 	_rally_point = _find_rally_point()
 	_update_rallies()
@@ -79,7 +88,7 @@ func _income_per_second() -> float:
 			total += float(generated["credits"]) / interval
 		elif bool(unit.get("can_generate_credits")):
 			total += float(unit.get("generation_credits")) / interval
-	return total
+	return total * income_multiplier
 
 
 func _spend(amount: int) -> bool:

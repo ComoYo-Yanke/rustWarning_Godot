@@ -289,6 +289,56 @@ theme_override_font_sizes/font_size = 14
 text = "等待部署"
 horizontal_alignment = 2
 
+[node name="FundsRow" type="HBoxContainer" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Key" type="Label" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows/FundsRow"]
+custom_minimum_size = Vector2(130, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.45, 0.55, 0.58, 1)
+theme_override_font_sizes/font_size = 14
+text = "初始资金"
+
+[node name="StartingFundsSpin" type="SpinBox" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows/FundsRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 14
+min_value = 0.0
+max_value = 50000.0
+step = 100.0
+value = 500.0
+alignment = 2
+
+[node name="DifficultyRow" type="HBoxContainer" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Key" type="Label" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows/DifficultyRow"]
+custom_minimum_size = Vector2(130, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.45, 0.55, 0.58, 1)
+theme_override_font_sizes/font_size = 14
+text = "AI 难度"
+
+[node name="DifficultyOption" type="OptionButton" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows/DifficultyRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 14
+
+[node name="DifficultyDetail" type="Label" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.55, 0.68, 0.68, 1)
+theme_override_font_sizes/font_size = 12
+text = "敌方初始资金 600 · 经济 ×1.0 · 标准节奏"
+autowrap_mode = 2
+horizontal_alignment = 2
+
 [node name="ModsRow" type="HBoxContainer" parent="CenterContainer/MenuCard/Margin/VBox/Info/InfoMargin/InfoRows"]
 layout_mode = 2
 theme_override_constants/separation = 12
