@@ -113,6 +113,15 @@ default_enabled: true
 | `image_turret` / `turretImageScale` | path / float | 炮塔贴图与缩放 |
 | `turretOffsetX/Y` | float | 炮塔相对车体的偏移 |
 | `muzzleOffsetX/Y` | float | 炮口相对炮塔的偏移 |
+| `image_back` | path | 单位后方背景图层（不随单位旋转） |
+| `image_wreak` | path | 残骸图像 |
+| `image_shadow` / `shadowOffsetX/Y` | path/AUTO/NONE | 阴影图像与偏移（AUTO 使用主体图像压暗） |
+| `scaleImagesTo` | float | 按目标宽度缩放主体单帧图像（同时兼容 imageScale 倍率） |
+| `scaleTurretImagesTo` / `turretImageScale` | float | 按目标宽度缩放炮塔图像 / 额外倍率 |
+| `image_drawOffsetX/Y`（炮塔节） | float | 炮塔图像绘制偏移 |
+| `total_frames` / `default_frame` / `frame_width` | int | 横向帧数、默认帧与单帧宽度 |
+| `animation_idle_start/end/speed/pingpong` | int/float/bool | 待机动画帧区间、速度与往返播放 |
+| `animation_moving_start/end/speed` | int/float | 移动动画帧区间与速度 |
 | `healthBarOffsetY` | float | 血条/进度条在单位下方的偏移 |
 | `buildBeam` | path | 建造者光束贴图 |
 | `buildBeamColor` | color | 建造光束颜色 |
@@ -122,6 +131,7 @@ default_enabled: true
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
+| `movementType` | string | `LAND` 陆地 / `WATER` 海军（可走水域）/ `AIR` 空军（可飞越地形） |
 | `maxSpeed` | float | 最大移动速度 |
 | `acceleration` | float | 加速度 |
 | `deceleration` | float | 减速度 |
@@ -147,16 +157,25 @@ default_enabled: true
 | `[turret_1] recoilMaxDistance` | float | 后坐力最大偏移 |
 | `[turret_1] recoilBackSpeed` / `recoilRecoverSpeed` | float | 后坐与复位速度 |
 | `[turret_1] shootSound` | path | 开火音效（可选，缺省用内置音效） |
-| `[turret_1] energyUsage` | float | 每次开火消耗的能量 |
-| `[turret_1] resourceUsage` | resources | 每次开火消耗的资源（credits/energy/hp/shield 等） |
-| `[projectile_1] flightSpeed` | float | 抛射体速度 |
-| `[projectile_1] damage` / `directDamage` | float | 伤害 |
-| `[projectile_1] lifetime` | float | 存活时间（秒） |
-| `[projectile_1] explodeOnExpire` | bool | 生命结束时是否爆炸 |
-| `[projectile_1] areaDamage` / `areaRadius` | float | 范围伤害与半径 |
-| `[projectile_1] homing` | bool | 是否追踪目标 |
-| `[projectile_1] trailFrequency` | float | 尾焰闪烁频率 |
-| `[projectile_1] image` / `imageScale` | path / float | 抛射体贴图与缩放 |
+| `[turret_N]` | section | 支持多个炮塔（`turret_1`、`turret_2`…）；每个炮塔可独立设置 `x/y`、`projectile`、`image`、`delay`、`size`、`limitingRange/MinRange`、`turnSpeed`、`canAttack*`、`showRangeUIGuide` |
+| `[turret_N] energyUsage` | float | 每次开火消耗的能量 |
+| `[turret_N] resourceUsage` | resources | 每次开火消耗的资源（credits/energy/hp/shield 等） |
+| `[turret_N] canShoot` / `invisible` / `slave` / `attachedTo` | bool/string | 是否开火、隐藏图像与从属炮塔 |
+| `[turret_N] delay` / `warmup` | 帧 / 时间 | 开火间隔与预热（无 `s` 后缀按 60 帧/秒换算） |
+| `[projectile_NAME] flightSpeed` / `speed` | float | 抛射体速度（`speed` 为每帧像素，换算为每秒） |
+| `[projectile_NAME] damage` / `directDamage` | float | 直接伤害 |
+| `[projectile_NAME] lifetime` / `life` | 秒 / 帧 | 存活时间 |
+| `[projectile_NAME] explodeOnExpire` / `explodeOnEndOfLife` | bool | 生命结束时是否爆炸 |
+| `[projectile_NAME] areaDamage` / `areaRadius` | float | 范围伤害与半径；支持 `areaDamageNoFalloff`、`areaRadiusFromEdge`、`areaIgnoreUnitsCloserThan` |
+| `[projectile_NAME] homing` / `targetGround` / `instant` | bool | 追踪、攻击地面（不追踪、仅范围伤害）与瞬间命中 |
+| `[projectile_NAME] targetSpeed` / `targetSpeedAcceleration` / `turnSpeed` | float | 加速飞行与转向限制 |
+| `[projectile_NAME] color` / `lightColor` / `drawSize` / `invisible` | color/float/bool | 抛射体颜色、光色、绘制大小与隐藏 |
+| `[projectile_NAME] image` / `imageScale` | path / float | 抛射体贴图与缩放（缺省 imageScale 时使用 `drawSize`） |
+| `[projectile_NAME] trailEffect` / `trailEffectRate` / `trailFrequency` | bool/float | 尾焰与频率 |
+| `[projectile_NAME] buildingDamageMultiplier` / `shieldDamageMultiplier` / `shieldDefectionMultiplier` / `hullDamageMultiplier` | float | 对建筑/护盾/护盾阻挡/本体的伤害倍率 |
+| `[projectile_NAME] armourIgnoreAmount` / `friendlyFire` / `pushForce` / `pushVelocity` | — | 无视护甲、友伤与推动 |
+| `[projectile_NAME] mutatorX_ifUnitWithTags` / `mutatorX_directDamageMultiplier` / `mutatorX_areaDamageMultiplier` | — | 按目标标签匹配的伤害修正 |
+| 抛射体文件 | — | 所有抛射体共用唯一的 `Bullet.tscn`，由 `[projectile_NAME]` 数据在运行时生成视觉与行为 |
 
 ### [action_NAME] 行为（升级 / 转换等）
 

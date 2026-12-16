@@ -100,24 +100,149 @@ func _spend(amount: int) -> bool:
 
 # --- building ---------------------------------------------------------------
 
+func _is_builder_type(unit_id: String) -> bool:
+	if unit_id == "builder" or unit_id == "builderM":
+		return true
+	return bool(UnitDB.get_data(unit_id).get("isBuilder", false))
+
+
+func _building_role(building_id: String) -> String:
+	var data := UnitDB.get_data(building_id)
+	if data.is_empty() or not bool(data.get("isBuilding", false)):
+		return ""
+	var lower := building_id.to_lower()
+	var generated = data.get("generation_resources", {})
+	var generates: bool = (
+		(generated is Dictionary and not (generated as Dictionary).is_empty())
+		or bool(data.get("canGenerateCredits", false))
+		or bool(data.get("can_generate_credits", false))
+	)
+	if generates or lower == "extractor" or lower.contains("bank") \
+		or lower.contains("materials") or lower.contains("fuel") or lower.contains("oil"):
+		return "economy"
+	if not UnitDB.get_production_options(building_id).is_empty():
+		return "factory"
+	if bool(data.get("canAttack", false)):
+		return "defense"
+	return ""
+
+
+func _available_building_ids(builder: Node) -> Array:
+	var result: Array = []
+	if builder == null or not is_instance_valid(builder):
+		return result
+	var builder_id := str(builder.get("unit_id"))
+	for entry in UnitDB.get_build_entries(builder_id):
+		var building_id := str(entry.get("id", ""))
+		if building_id.is_empty() or result.has(building_id):
+			continue
+		if not UnitDB.has_unit(building_id):
+			continue
+		var eval := UnitDB.evaluate_build_entry(entry, builder)
+		if not bool(eval.get("usable", false)):
+			continue
+		if _building_role(building_id).is_empty():
+			continue
+		result.append(building_id)
+	return result
+
+
+func _count_friendly_role(role: String) -> int:
+	var total := 0
+	for unit in _friendly_entities():
+		if not bool(unit.get("is_building")):
+			continue
+		if _building_role(str(unit.get("unit_id"))) == role:
+			total += 1
+	return total
+
+
+func _count_friendly_building_id(building_id: String) -> int:
+	var total := 0
+	for unit in _friendly_entities():
+		if bool(unit.get("is_building")) and str(unit.get("unit_id")) == building_id:
+			total += 1
+	return total
+
+
+func _desired_buildings(builder: Node) -> Array:
+	var candidates := _available_building_ids(builder)
+	if candidates.is_empty():
+		return []
+	var economy: Array = []
+	var factories: Array = []
+	var defenses: Array = []
+	for building_id in candidates:
+		match _building_role(str(building_id)):
+			"economy":
+				economy.append(building_id)
+			"factory":
+				factories.append(building_id)
+			"defense":
+				defenses.append(building_id)
+	economy.sort_custom(func(a, b):
+		var ca := _count_friendly_building_id(str(a))
+		var cb := _count_friendly_building_id(str(b))
+		if ca != cb:
+			return ca < cb
+		return UnitDB.get_price(str(a)) < UnitDB.get_price(str(b))
+	)
+	factories.sort_custom(func(a, b):
+		var ca := _count_friendly_building_id(str(a))
+		var cb := _count_friendly_building_id(str(b))
+		if ca != cb:
+			return ca < cb
+		return UnitDB.get_price(str(a)) < UnitDB.get_price(str(b))
+	)
+	defenses.sort_custom(func(a, b):
+		var ca := _count_friendly_building_id(str(a))
+		var cb := _count_friendly_building_id(str(b))
+		if ca != cb:
+			return ca < cb
+		return UnitDB.get_price(str(a)) < UnitDB.get_price(str(b))
+	)
+
+	var desired: Array = []
+	var economy_count := _count_friendly_role("economy")
+	var factory_count := _count_friendly_role("factory")
+	var defense_count := _count_friendly_role("defense")
+	var factory_goal := maxi(arsenal_target, 2)
+	# Variety: with multiple factory types available, build different ones first.
+	var factory_goal_with_variety := maxi(factory_goal, mini(factories.size() + 1, 3))
+	var defense_goal := 1 if attack_threshold >= 8 else 2
+
+	if economy_count < maxi(collector_target, 1) and not economy.is_empty():
+		desired.append(economy[0])
+	if factory_count < factory_goal_with_variety and not factories.is_empty():
+		desired.append(factories[0])
+	if defense_count < defense_goal and not defenses.is_empty():
+		desired.append(defenses[0])
+	# Extra economy when rich, then more factories/defense up to targets.
+	if economy_count < collector_target and not economy.is_empty():
+		desired.append(economy[0])
+	if factory_count < factory_goal and not factories.is_empty():
+		desired.append(factories[0])
+	if defense_count < defense_goal + 1 and not defenses.is_empty():
+		desired.append(defenses[0])
+	var unique: Array = []
+	for building_id in desired:
+		if not unique.has(building_id):
+			unique.append(building_id)
+	return unique
+
+
 func _manage_construction() -> void:
 	var builder = _find_idle_builder()
 	if builder == null:
 		return
-
-	var built_collectors := _count_buildings("extractor", true)
-	var collector_sites := _count_buildings("extractor", false)
-	if built_collectors + collector_sites < collector_target and collector_sites == 0:
-		var collector_price := UnitDB.get_price("extractor")
-		if _credits >= float(collector_price) and _start_site("extractor", builder):
+	var desired := _desired_buildings(builder)
+	for building_id in desired:
+		var building_id_text := str(building_id)
+		var price := UnitDB.get_price(building_id_text)
+		if _credits < float(price):
+			continue
+		if _start_site(building_id_text, builder):
 			return
-
-	var built_arsenals := _count_buildings("landFactory", true)
-	var arsenal_sites := _count_buildings("landFactory", false)
-	if built_arsenals + arsenal_sites < arsenal_target and arsenal_sites == 0:
-		var arsenal_price := UnitDB.get_price("landFactory")
-		if _credits >= float(arsenal_price):
-			_start_site("landFactory", builder)
 
 
 func _start_site(building_id: String, builder: Node) -> bool:
@@ -184,52 +309,144 @@ func _find_build_cell(building_id: String) -> Vector2i:
 
 
 func _construction_reserve() -> int:
-	var built_collectors := _count_buildings("extractor", true)
-	if built_collectors + _count_buildings("extractor", false) < collector_target \
-		and _count_buildings("extractor", false) == 0:
-		return UnitDB.get_price("extractor")
-
-	var built_arsenals := _count_buildings("landFactory", true)
-	if built_arsenals + _count_buildings("landFactory", false) < arsenal_target \
-		and _count_buildings("landFactory", false) == 0:
-		return UnitDB.get_price("landFactory")
-
+	var builders := _builders()
+	if builders.is_empty():
+		return 0
+	var builder = builders[0]
+	var desired := _desired_buildings(builder)
+	for building_id in desired:
+		var price := UnitDB.get_price(str(building_id))
+		if price > 0:
+			return price
 	return 0
 
 
 # --- production -------------------------------------------------------------
 
-func _manage_production() -> void:
-	var builder_count := _builders().size() + _pending_units("builder")
-	var reserve := _construction_reserve()
-
-	for building in _production_buildings(true):
-		var unit_id := str(building.get("production_unit_id"))
-		if unit_id.is_empty():
-			continue
-		var price := UnitDB.get_price(unit_id)
-		var queued: int = int(building.get_production_queue_size())
-
-		if unit_id == "builder":
-			if builder_count < builder_target and queued < 2 and _credits >= float(price):
-				if _spend(price):
-					building.enqueue_production(unit_id)
-					builder_count += 1
-			continue
-
-		# Combat units: keep enough money for the next planned structure.
-		if queued < 4 and _credits >= float(price + reserve):
-			if _spend(price):
-				building.enqueue_production(unit_id)
-
-
 func _pending_units(unit_id: String) -> int:
 	var total := 0
 	for building in _production_buildings(true):
-		if str(building.get("production_unit_id")) != unit_id:
-			continue
-		total += int(building.get_production_queue_size())
+		if building.has_method("get_queued_count"):
+			total += int(building.call("get_queued_count", unit_id))
+		elif str(building.get("production_unit_id")) == unit_id:
+			total += int(building.get_production_queue_size())
 	return total
+
+
+func _friendly_unit_count(unit_id: String) -> int:
+	var total := 0
+	for unit in _friendly_entities():
+		if str(unit.get("unit_id")) == unit_id:
+			total += 1
+	return total
+
+
+func _player_domain_counts() -> Dictionary:
+	var counts := {"air": 0, "water": 0, "land": 0}
+	for unit in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(unit) or not unit.has_method("is_alive") or not unit.is_alive():
+			continue
+		if int(unit.get("team")) != 0:
+			continue
+		var domain := str(unit.get("movement_domain"))
+		if domain.is_empty():
+			var tag = unit.get("unit_tag")
+			if tag != null and int(tag) == 1:
+				domain = "air"
+			elif tag != null and int(tag) == 2:
+				domain = "water"
+			else:
+				domain = "land"
+		counts[domain] = int(counts.get(domain, 0)) + 1
+	return counts
+
+
+func _choose_production_option(building: Node, options: Array, reserve: int) -> String:
+	var best_id := ""
+	var best_score := -INF
+	var player_counts := _player_domain_counts()
+	for option in options:
+		var option_id := str(option)
+		if not UnitDB.has_unit(option_id):
+			continue
+		if _is_builder_type(option_id):
+			continue
+		var price := UnitDB.get_price(option_id)
+		if _credits < float(price + reserve):
+			continue
+		var data := UnitDB.get_data(option_id)
+		var existing := _friendly_unit_count(option_id) + _pending_units(option_id)
+		var score := 80.0 - float(existing) * 18.0
+		if existing == 0:
+			score += 25.0
+		score -= float(price) * 0.01
+		var can_air := bool(data.get("can_attack_air", false))
+		var can_water := bool(data.get("can_attack_water", false))
+		var can_land := bool(data.get("can_attack_land", true))
+		for state in UnitDB.get_turrets(option_id):
+			if bool(state.get("can_shoot", true)):
+				can_air = can_air or bool(state.get("attack_air", false))
+				can_water = can_water or bool(state.get("attack_water", false))
+				can_land = can_land or bool(state.get("attack_land", false))
+		if int(player_counts.get("air", 0)) > 0 and can_air:
+			score += 22.0
+		if int(player_counts.get("water", 0)) > 0 and can_water:
+			score += 18.0
+		if int(player_counts.get("land", 0)) > 0 and can_land:
+			score += 4.0
+		# Avoid stacking the same unit type in one building's queue.
+		if building.has_method("get_queued_count"):
+			var same_queued := int(building.call("get_queued_count", option_id))
+			score -= float(same_queued) * 30.0
+		if score > best_score:
+			best_score = score
+			best_id = option_id
+	return best_id
+
+
+func _manage_production() -> void:
+	var builder_count := _builders().size()
+	# Count pending builders of any builder type.
+	for unit_id_candidate in UnitDB.get_unit_ids():
+		if _is_builder_type(str(unit_id_candidate)):
+			builder_count += _pending_units(str(unit_id_candidate))
+	var reserve := _construction_reserve()
+
+	for building in _production_buildings(true):
+		var building_id := str(building.get("unit_id"))
+		var options: Array = []
+		var unit_options = building.get("production_options")
+		if unit_options is Array and not unit_options.is_empty():
+			options = unit_options
+		else:
+			options = UnitDB.get_production_options(building_id)
+		if options.is_empty():
+			continue
+		var queued: int = int(building.get_production_queue_size())
+		if queued >= 4:
+			continue
+
+		var produced := false
+		for option in options:
+			var option_id := str(option)
+			if not UnitDB.has_unit(option_id) or not _is_builder_type(option_id):
+				continue
+			var builder_price := UnitDB.get_price(option_id)
+			if builder_count < builder_target and queued < 2 \
+				and _credits >= float(builder_price):
+				if _spend(builder_price):
+					building.enqueue_production(option_id)
+					builder_count += 1
+					produced = true
+				break
+		if produced:
+			continue
+
+		var choice := _choose_production_option(building, options, reserve)
+		if not choice.is_empty():
+			var price := UnitDB.get_price(choice)
+			if _spend(price):
+				building.enqueue_production(choice)
 
 
 # --- army -------------------------------------------------------------------

@@ -54,6 +54,7 @@ const PUSH_SPEED := 80.0
 @export var health_bar_offset_y: float = 34.0
 @export var display_radius: float = 30.0
 @export_enum("陆军", "空军", "海军") var unit_tag: int = 0
+var movement_domain: String = "land"
 @export var team: int = 0
 @export var player_controlled: bool = true
 @export var ai_enabled: bool = false
@@ -146,6 +147,14 @@ var _track_time := 0.0
 var _anim_start := 0
 var _anim_end := 0
 var _anim_speed := 8.0
+var _idle_start := 0
+var _idle_end := 0
+var _idle_speed := 8.0
+var _idle_pingpong := false
+var _has_idle_anim := false
+var _default_frame := 0
+var _idle_time := 0.0
+var _turrets: Array = []
 var _fire_audio: AudioStreamPlayer2D
 var _income_timer := 0.0
 var _build_target: Node = null
@@ -182,17 +191,16 @@ func _ready() -> void:
 	if is_building and can_produce_units:
 		add_to_group("production_buildings")
 
-	if can_attack and not is_building:
-		_ensure_combat_config()
-		if turret != null:
-			_turret_base_position = turret.position
-
+	_build_turrets()
+	if can_attack and _has_attack_turret():
 		_fire_audio = AudioStreamPlayer2D.new()
-		var turret_data: Dictionary = UnitDB.get_turret(unit_id)
-		var sound_path := str(turret_data.get("shoot_sound", ""))
+		var sound_name := ""
+		if not _turrets.is_empty():
+			var primary_data: Dictionary = _turrets[0].get("data", {})
+			sound_name = str(primary_data.get("shoot_sound", ""))
 		var stream: AudioStream = SfxScript.shot()
-		if not sound_path.is_empty():
-			var loaded := UnitDB.get_audio(sound_path)
+		if not sound_name.is_empty():
+			var loaded := UnitDB.get_audio(sound_name)
 			if loaded != null:
 				stream = loaded
 		_fire_audio.stream = stream
@@ -285,6 +293,13 @@ func _apply_unit_data() -> void:
 	attack_cooldown = float(data.get("attack_cooldown", attack_cooldown))
 	attack_damage = float(data.get("attack_damage", attack_damage))
 	unit_tag = int(data.get("unit_tag", unit_tag))
+	var movement_type := str(data.get("movement_type", "")).to_upper()
+	if movement_type.contains("WATER") or unit_tag == 2:
+		movement_domain = "water"
+	elif movement_type.contains("AIR") or unit_tag == 1:
+		movement_domain = "air"
+	else:
+		movement_domain = "land"
 
 	var movement := UnitDB.get_movement(unit_id)
 	max_speed = float(movement.get("max_speed", max_speed))
@@ -319,14 +334,48 @@ func _build_visuals() -> void:
 	sprite = _ensure_sprite("Sprite2D")
 	sprite.texture = UnitDB.get_texture(str(graphics.get("image", "")))
 	sprite.hframes = maxi(int(graphics.get("frames", 1)), 1)
-	sprite.frame = clampi(int(graphics.get("frame", 0)), 0, sprite.hframes - 1)
+	_default_frame = clampi(int(graphics.get("frame", 0)), 0, sprite.hframes - 1)
+	sprite.frame = _default_frame
 	_anim_start = clampi(int(graphics.get("anim_start", 0)), 0, sprite.hframes - 1)
 	_anim_end = clampi(
 		int(graphics.get("anim_end", sprite.hframes - 1)), _anim_start, sprite.hframes - 1
 	)
 	_anim_speed = maxf(0.1, float(graphics.get("anim_speed", 8.0)))
+	_idle_start = clampi(int(graphics.get("idle_start", 0)), 0, sprite.hframes - 1)
+	_idle_end = clampi(int(graphics.get("idle_end", 0)), _idle_start, sprite.hframes - 1)
+	_idle_speed = maxf(0.1, float(graphics.get("idle_speed", 8.0)))
+	_idle_pingpong = _as_bool(graphics.get("idle_pingpong", false))
+	_has_idle_anim = _idle_end > _idle_start
+	_idle_time = 0.0
 	sprite.scale = Vector2.ONE * float(graphics.get("image_scale", 1.0))
 	sprite.offset = graphics.get("offset", Vector2.ZERO)
+
+	var back_path := str(graphics.get("image_back", ""))
+	if not back_path.is_empty():
+		var back := _ensure_sprite("Back")
+		back.texture = UnitDB.get_texture(back_path)
+		back.hframes = 1
+		back.frame = 0
+		back.scale = sprite.scale
+		back.offset = sprite.offset
+		back.position = Vector2.ZERO
+		back.z_index = -1
+
+	var shadow_mode := str(graphics.get("shadow_mode", "none"))
+	if shadow_mode != "none":
+		var shadow := _ensure_sprite("ShadowSprite")
+		if shadow_mode == "image":
+			shadow.texture = UnitDB.get_texture(str(graphics.get("shadow_image", "")))
+		else:
+			shadow.texture = sprite.texture
+		shadow.hframes = sprite.hframes
+		shadow.frame = sprite.frame
+		shadow.scale = sprite.scale
+		shadow.offset = sprite.offset
+		var shadow_offset: Vector2 = graphics.get("shadow_offset", Vector2.ZERO)
+		shadow.position = shadow_offset
+		shadow.modulate = Color(0.0, 0.0, 0.0, 0.3)
+		shadow.z_index = -2
 
 	var top_path := str(graphics.get("image_top", ""))
 	if not top_path.is_empty():
@@ -334,22 +383,6 @@ func _build_visuals() -> void:
 		top.texture = UnitDB.get_texture(top_path)
 		top.scale = Vector2.ONE * float(graphics.get("top_scale", 1.0))
 		top.offset = graphics.get("top_offset", Vector2.ZERO)
-
-	var turret_path := str(graphics.get("image_turret", ""))
-	if not turret_path.is_empty():
-		turret = _ensure_sprite("Turret")
-		turret.texture = UnitDB.get_texture(turret_path)
-		turret.scale = Vector2.ONE * float(graphics.get("turret_scale", 1.0))
-		turret.position = graphics.get("turret_offset", Vector2.ZERO)
-
-		var existing_muzzle = turret.get_node_or_null("Muzzle")
-		if existing_muzzle is Marker2D:
-			muzzle = existing_muzzle
-		else:
-			muzzle = Marker2D.new()
-			muzzle.name = "Muzzle"
-			turret.add_child(muzzle)
-		muzzle.position = graphics.get("muzzle_offset", Vector2(0.0, -20.0))
 
 	var beam_path := str(graphics.get("build_beam", ""))
 	if is_builder:
@@ -422,57 +455,218 @@ func _ensure_collision() -> CollisionShape2D:
 	return created
 
 
-func _ensure_combat_config() -> void:
-	var turret_data := UnitDB.get_turret(unit_id)
-	if turret_data.is_empty():
-		if turret_config == null:
-			turret_config = TurretConfigScript.new()
-			turret_config.attack_range = attack_range
-			turret_config.fire_interval = attack_cooldown
-		if turret_config.projectile == null:
-			var fallback := ProjectileConfigScript.new()
-			fallback.damage = attack_damage
-			fallback.direct_damage = attack_damage
-			turret_config.projectile = fallback
-		return
-
-	turret_config = TurretConfigScript.new()
-	turret_config.rotation_speed = float(turret_data.get("rotation_speed", 4.0))
-	turret_config.fire_interval = float(turret_data.get("fire_interval", attack_cooldown))
-	turret_config.attack_range = float(turret_data.get("attack_range", attack_range))
-	turret_config.angle_limited = _as_bool(turret_data.get("angle_limited", false))
-	turret_config.min_angle_deg = float(turret_data.get("min_angle_deg", -180.0))
-	turret_config.max_angle_deg = float(turret_data.get("max_angle_deg", 180.0))
-	turret_config.warmup_time = float(turret_data.get("warmup_time", 0.15))
-	turret_config.recoil_max_distance = float(turret_data.get("recoil_max_distance", 0.0))
-	turret_config.recoil_back_speed = float(turret_data.get("recoil_back_speed", 80.0))
-	turret_config.recoil_recover_speed = float(turret_data.get("recoil_recover_speed", 50.0))
-
-	var projectile_data: Dictionary = turret_data.get("projectile", {})
+func _make_projectile_config(projectile_data: Dictionary) -> ProjectileConfigScript:
 	var projectile := ProjectileConfigScript.new()
 	projectile.flight_speed = float(projectile_data.get("flight_speed", 900.0))
+	projectile.target_speed = float(projectile_data.get("target_speed", 0.0))
+	projectile.target_speed_acceleration = float(projectile_data.get("target_speed_acceleration", 0.0))
 	projectile.damage = float(projectile_data.get("damage", attack_damage))
+	projectile.direct_damage = float(projectile_data.get("direct_damage", attack_damage))
 	projectile.lifetime = float(projectile_data.get("lifetime", 2.0))
 	projectile.explode_on_expire = _as_bool(projectile_data.get("explode_on_expire", false))
-	projectile.direct_damage = float(projectile_data.get("direct_damage", attack_damage))
 	projectile.area_damage = float(projectile_data.get("area_damage", 0.0))
 	projectile.area_radius = float(projectile_data.get("area_radius", 0.0))
+	projectile.area_damage_no_falloff = _as_bool(projectile_data.get("area_damage_no_falloff", false))
+	projectile.area_radius_from_edge = _as_bool(projectile_data.get("area_radius_from_edge", false))
+	projectile.area_ignore_units_closer_than = float(
+		projectile_data.get("area_ignore_units_closer_than", 0.0)
+	)
 	projectile.homing = _as_bool(projectile_data.get("homing", true))
+	projectile.target_ground = _as_bool(projectile_data.get("target_ground", false))
+	projectile.instant = _as_bool(projectile_data.get("instant", false))
+	projectile.turn_speed = float(projectile_data.get("turn_speed", 0.0))
+	projectile.target_ground_spread = float(projectile_data.get("target_ground_spread", 0.0))
+	projectile.speed_spread = float(projectile_data.get("speed_spread", 0.0))
+	projectile.trail_enabled = _as_bool(projectile_data.get("trail_enabled", false))
 	projectile.trail_frequency = float(projectile_data.get("trail_frequency", 18.0))
-	projectile.image = UnitDB.get_texture(str(projectile_data.get("image", "")))
+	var color_value = projectile_data.get("color", Color(1.0, 0.85, 0.55, 1.0))
+	if color_value is Color:
+		projectile.color = color_value
+	var light_color_value = projectile_data.get("light_color", Color(1.0, 0.8, 0.4, 1.0))
+	if light_color_value is Color:
+		projectile.light_color = light_color_value
+	projectile.light_size = float(projectile_data.get("light_size", 0.0))
+	projectile.draw_size = float(projectile_data.get("draw_size", 1.0))
+	projectile.invisible = _as_bool(projectile_data.get("invisible", false))
 	projectile.image_scale = Vector2.ONE * float(projectile_data.get("image_scale", 1.0))
-	turret_config.projectile = projectile
+	var image_path := str(projectile_data.get("image", ""))
+	if not image_path.is_empty():
+		projectile.image = UnitDB.get_texture(image_path)
+	projectile.building_damage_multiplier = float(
+		projectile_data.get("building_damage_multiplier", 1.0)
+	)
+	projectile.shield_damage_multiplier = float(
+		projectile_data.get("shield_damage_multiplier", 1.0)
+	)
+	projectile.shield_deflection_multiplier = float(
+		projectile_data.get("shield_deflection_multiplier", 1.0)
+	)
+	projectile.hull_damage_multiplier = float(projectile_data.get("hull_damage_multiplier", 1.0))
+	projectile.armour_ignore_amount = float(projectile_data.get("armour_ignore_amount", 0.0))
+	projectile.friendly_fire = str(projectile_data.get("friendly_fire", "false"))
+	projectile.push_force = float(projectile_data.get("push_force", 0.0))
+	projectile.push_velocity = float(projectile_data.get("push_velocity", 0.0))
+	var mutator_value = projectile_data.get("mutators", [])
+	if mutator_value is Array:
+		projectile.mutators = mutator_value.duplicate(true)
+	return projectile
 
-	energy_usage = float(turret_data.get("energy_usage", 0.0))
-	var usage_value = turret_data.get("resource_usage", {})
-	if usage_value is Dictionary:
-		resource_usage = usage_value.duplicate()
+
+func _make_turret_config(turret_data: Dictionary) -> TurretConfigScript:
+	var cfg := TurretConfigScript.new()
+	cfg.rotation_speed = float(turret_data.get("rotation_speed", 4.0))
+	cfg.fire_interval = float(turret_data.get("fire_interval", attack_cooldown))
+	cfg.attack_range = float(turret_data.get("attack_range", attack_range))
+	cfg.min_range = float(turret_data.get("min_range", 0.0))
+	cfg.angle_limited = _as_bool(turret_data.get("angle_limited", false))
+	cfg.min_angle_deg = float(turret_data.get("min_angle_deg", -180.0))
+	cfg.max_angle_deg = float(turret_data.get("max_angle_deg", 180.0))
+	cfg.warmup_time = float(turret_data.get("warmup_time", 0.15))
+	cfg.recoil_max_distance = float(turret_data.get("recoil_max_distance", 0.0))
+	cfg.recoil_back_speed = float(turret_data.get("recoil_back_speed", 80.0))
+	cfg.recoil_recover_speed = float(turret_data.get("recoil_recover_speed", 50.0))
+	cfg.show_range = _as_bool(turret_data.get("show_range", true))
+	cfg.can_attack_air = _as_bool(turret_data.get("attack_air", can_attack_air))
+	cfg.can_attack_land = _as_bool(turret_data.get("attack_land", can_attack_land))
+	cfg.can_attack_water = _as_bool(turret_data.get("attack_water", can_attack_water))
+	var projectile_data = turret_data.get("projectile", {})
+	if projectile_data is Dictionary:
+		cfg.projectile = _make_projectile_config(projectile_data)
 	else:
-		resource_usage = {}
+		var fallback := ProjectileConfigScript.new()
+		fallback.damage = attack_damage
+		fallback.direct_damage = attack_damage
+		cfg.projectile = fallback
+	return cfg
 
-	# HUD fallbacks / legacy fields stay in sync with the INI.
-	attack_range = turret_config.attack_range
-	attack_cooldown = turret_config.fire_interval
+
+func _build_turrets() -> void:
+	_turrets.clear()
+	turret = null
+	muzzle = null
+	turret_config = null
+	_turret_base_position = Vector2.ZERO
+	var turret_list := UnitDB.get_turrets(unit_id)
+	if (turret_list.is_empty() or not can_attack) and turret_list.is_empty() and can_attack:
+		var fallback_data := {
+			"id": "fallback",
+			"x": 0.0,
+			"y": 0.0,
+			"can_shoot": true,
+			"invisible": true,
+			"image": "",
+			"image_scale": 1.0,
+			"image_offset": Vector2.ZERO,
+			"muzzle_offset": Vector2(0.0, -18.0),
+			"rotation_speed": 4.0,
+			"fire_interval": attack_cooldown,
+			"attack_range": attack_range,
+			"min_range": 0.0,
+			"angle_limited": false,
+			"min_angle_deg": -180.0,
+			"max_angle_deg": 180.0,
+			"warmup_time": 0.15,
+			"recoil_max_distance": 0.0,
+			"recoil_back_speed": 80.0,
+			"recoil_recover_speed": 50.0,
+			"shoot_sound": "",
+			"energy_usage": energy_usage,
+			"resource_usage": resource_usage,
+			"attack_air": can_attack_air,
+			"attack_land": can_attack_land,
+			"attack_water": can_attack_water,
+			"show_range": true,
+			"projectile": {
+				"flight_speed": 900.0,
+				"target_speed": 0.0,
+				"target_speed_acceleration": 0.0,
+				"damage": attack_damage,
+				"direct_damage": attack_damage,
+				"lifetime": 2.0,
+				"explode_on_expire": false,
+				"area_damage": 0.0,
+				"area_radius": 0.0,
+				"homing": true,
+				"image": "",
+				"image_scale": 1.0,
+			},
+		}
+		turret_list = [fallback_data]
+
+	var any_shooting := false
+	for i in range(turret_list.size()):
+		var td: Dictionary = turret_list[i]
+		if not (td is Dictionary):
+			continue
+		var cfg := _make_turret_config(td)
+		var sprite_node := _ensure_sprite("Turret_" + str(i))
+		var tex_path := str(td.get("image", ""))
+		var tex: Texture2D = UnitDB.get_texture(tex_path) if not tex_path.is_empty() else null
+		sprite_node.texture = tex
+		sprite_node.scale = Vector2.ONE * float(td.get("image_scale", 1.0))
+		var img_off = td.get("image_offset", Vector2.ZERO)
+		sprite_node.offset = img_off if img_off is Vector2 else Vector2.ZERO
+		sprite_node.position = Vector2(float(td.get("x", 0.0)), float(td.get("y", 0.0)))
+		sprite_node.rotation = 0.0
+		sprite_node.visible = not bool(td.get("invisible", false)) and tex != null
+		sprite_node.z_index = 1
+		var old_muzzle = sprite_node.get_node_or_null("Muzzle")
+		if old_muzzle != null:
+			old_muzzle.queue_free()
+		var muzzle_node := Marker2D.new()
+		muzzle_node.name = "Muzzle"
+		sprite_node.add_child(muzzle_node)
+		var m_off = td.get("muzzle_offset", Vector2(0.0, -20.0))
+		muzzle_node.position = m_off if m_off is Vector2 else Vector2(0.0, -20.0)
+
+		var can_shoot_turret := bool(td.get("can_shoot", true)) \
+			and cfg.projectile != null and cfg.attack_range > 0.0
+		if can_shoot_turret:
+			any_shooting = true
+		sprite_node.z_index = 2 if can_shoot_turret else 1
+		var usage_value = td.get("resource_usage", {})
+		var state := {
+			"id": str(td.get("id", str(i))),
+			"data": td,
+			"config": cfg,
+			"sprite": sprite_node,
+			"muzzle": muzzle_node,
+			"base_position": sprite_node.position,
+			"cooldown": 0.0,
+			"warmup_left": 0.0,
+			"recoil_distance": 0.0,
+			"recoil_back": false,
+			"can_attack": can_shoot_turret,
+			"min_range": float(td.get("min_range", 0.0)),
+			"show_range": bool(cfg.show_range),
+			"attack_air": bool(cfg.can_attack_air),
+			"attack_land": bool(cfg.can_attack_land),
+			"attack_water": bool(cfg.can_attack_water),
+			"energy_usage": float(td.get("energy_usage", 0.0)),
+			"resource_usage": usage_value.duplicate() if usage_value is Dictionary else {},
+		}
+		_turrets.append(state)
+
+	if any_shooting:
+		can_attack = true
+	var primary: Dictionary = {}
+	if not _turrets.is_empty():
+		primary = _turrets[0]
+		for state in _turrets:
+			if bool(state.get("can_attack", false)):
+				primary = state
+				break
+		turret = primary.get("sprite")
+		muzzle = primary.get("muzzle")
+		turret_config = primary.get("config")
+		_turret_base_position = primary.get("base_position", Vector2.ZERO)
+
+	energy_usage = float(primary.get("energy_usage", 0.0)) if not primary.is_empty() else 0.0
+	var primary_usage = primary.get("resource_usage", {}) if not primary.is_empty() else {}
+	resource_usage = primary_usage.duplicate() if primary_usage is Dictionary else {}
+	if turret_config != null:
+		attack_range = turret_config.attack_range
+		attack_cooldown = turret_config.fire_interval
 
 
 # --- public API -------------------------------------------------------------
@@ -490,6 +684,21 @@ func is_selected() -> bool:
 
 func is_alive() -> bool:
 	return _state != State.DEAD
+
+
+## Pushes this unit out of a newly placed building's collision footprint.
+func displace_to(world_position: Vector2) -> void:
+	global_position = world_position
+	velocity = Vector2.ZERO
+	_path.clear()
+	_path_index = 0
+	_has_target = false
+	_move_order = false
+	_reversing = false
+	_reset_stuck_tracking()
+	if _state == State.MOVING:
+		_state = State.IDLE
+	queue_redraw()
 
 
 func get_display_world_rect() -> Rect2:
@@ -596,7 +805,27 @@ func is_over_water() -> bool:
 	var cell := _map_data.world_to_cell(global_position)
 	if not _map_data.in_bounds(cell.x, cell.y):
 		return false
-	return not _map_data.is_walkable(cell.x, cell.y)
+	return _map_data.is_water(cell.x, cell.y)
+
+
+func _is_walkable_world(world_position: Vector2, edge_margin: float = 0.0) -> bool:
+	if _map_data == null:
+		return true
+	return _map_data.is_walkable_world_for_domain(world_position, movement_domain, edge_margin)
+
+
+func _is_walkable_cell(cell: Vector2i) -> bool:
+	if _map_data == null:
+		return true
+	return _map_data.is_walkable_for_domain(cell.x, cell.y, movement_domain)
+
+
+func _find_domain_path(from_world: Vector2, to_world: Vector2) -> PackedVector2Array:
+	if _pathfinder == null:
+		return PackedVector2Array()
+	return _pathfinder.find_path_world(
+		from_world, to_world, _build_avoid_cells(), _build_blocking_cells(), movement_domain
+	)
 
 
 func set_show_range(value: bool) -> void:
@@ -613,20 +842,44 @@ func get_health_ratio() -> float:
 
 
 func get_effective_attack_damage() -> float:
-	if is_building or not can_attack:
-		return 0.0
+	var best := 0.0
+	for state in _turrets:
+		if not bool(state.get("can_attack", false)):
+			continue
+		var cfg: TurretConfigScript = state.get("config")
+		if cfg != null and cfg.projectile != null:
+			var projectile := cfg.projectile
+			var dmg := projectile.direct_damage if projectile.direct_damage > 0.0 else projectile.damage
+			best = maxf(best, dmg)
+	if best > 0.0:
+		return best
 	if turret_config != null and turret_config.projectile != null:
-		var projectile = turret_config.projectile
-		if projectile.direct_damage > 0.0:
-			return projectile.direct_damage
-		return projectile.damage
-	return attack_damage
+		var projectile := turret_config.projectile
+		return projectile.direct_damage if projectile.direct_damage > 0.0 else projectile.damage
+	return attack_damage if can_attack else 0.0
 
 
 func get_effective_attack_range() -> float:
-	if is_building or not can_attack:
+	if not can_attack:
 		return 0.0
 	return _attack_range()
+
+
+func get_turret_ranges() -> Array:
+	var ranges: Array = []
+	for state in _turrets:
+		if not bool(state.get("can_attack", false)):
+			continue
+		if not bool(state.get("show_range", true)):
+			continue
+		var cfg: TurretConfigScript = state.get("config")
+		if cfg == null or cfg.attack_range <= 0.0:
+			continue
+		var range_value := snappedf(cfg.attack_range, 0.1)
+		if not ranges.has(range_value):
+			ranges.append(range_value)
+	ranges.sort()
+	return ranges
 
 
 func get_attack_interval() -> float:
@@ -634,7 +887,10 @@ func get_attack_interval() -> float:
 
 
 func get_attack_cooldown_left() -> float:
-	return maxf(_fire_cooldown, 0.0)
+	var highest := 0.0
+	for state in _turrets:
+		highest = maxf(highest, float(state.get("cooldown", 0.0)))
+	return highest
 
 
 func get_current_speed() -> float:
@@ -653,22 +909,51 @@ func get_tags() -> Array:
 	return _custom_tags.duplicate()
 
 
-func _can_target_tags(node) -> bool:
+func _target_domain(node) -> String:
 	var tags: Array = []
-	if node.has_method("get_tags"):
+	if node != null and is_instance_valid(node) and node.has_method("get_tags"):
 		tags = node.call("get_tags")
-	var is_air := false
-	var is_water := false
+	var other_tag = node.get("unit_tag") if node != null and is_instance_valid(node) else null
+	if other_tag != null and int(other_tag) == 1:
+		return "air"
+	if other_tag != null and int(other_tag) == 2:
+		return "water"
 	for tag in tags:
 		match str(tag).to_upper():
 			"AIR", "AIRFORCE":
-				is_air = true
+				return "air"
 			"WATER", "SEA", "NAVY":
-				is_water = true
+				return "water"
+	return "land"
 
-	if is_air:
+
+func _state_can_target(state: Dictionary, node) -> bool:
+	var domain := _target_domain(node)
+	match domain:
+		"air":
+			return bool(state.get("attack_air", false))
+		"water":
+			return bool(state.get("attack_water", false))
+	return bool(state.get("attack_land", true))
+
+
+func _has_attack_turret() -> bool:
+	for state in _turrets:
+		if bool(state.get("can_attack", false)):
+			return true
+	return false
+
+
+func _can_target_tags(node) -> bool:
+	if not _turrets.is_empty():
+		for state in _turrets:
+			if bool(state.get("can_attack", false)) and _state_can_target(state, node):
+				return true
+		return false
+	var domain := _target_domain(node)
+	if domain == "air":
 		return can_attack_air
-	if is_water:
+	if domain == "water":
 		return can_attack_water
 	return can_attack_land
 
@@ -773,9 +1058,7 @@ func _move_to_internal(target: Vector2) -> void:
 		_has_target = true
 		return
 
-	_path = _pathfinder.find_path_world(
-		global_position, target, _build_avoid_cells(), _build_blocking_cells()
-	)
+	_path = _find_domain_path(global_position, target)
 	if _path.is_empty():
 		_has_target = false
 		return
@@ -794,18 +1077,13 @@ func attack_target(enemy: Node2D) -> void:
 	_has_target = false
 	_has_display_target = false
 	_current_enemy = null
-	_warmup_left = 0.0
+	_reset_turret_warmup()
 	_path.clear()
 	_path_index = 0
 	_reset_stuck_tracking()
 
 	if _pathfinder != null:
-		_path = _pathfinder.find_path_world(
-			global_position,
-			enemy.global_position,
-			_build_avoid_cells(),
-			_build_blocking_cells()
-		)
+		_path = _find_domain_path(global_position, enemy.global_position)
 
 
 func _reset_stuck_tracking() -> void:
@@ -862,19 +1140,28 @@ func heal(amount: float) -> void:
 	queue_redraw()
 
 
-func take_damage(amount: float, from_team: int = -1) -> void:
+func take_damage(amount: float, from_team: int = -1, options: Dictionary = {}) -> void:
 	if _state == State.DEAD:
 		return
-	if from_team == team:
+	if from_team == team and options.is_empty():
 		return
 
 	var applied := amount
 	if amount > 0.0 and armour > 0.0:
-		applied = maxf(armour_min_damage, amount - armour)
-	if applied > 0.0 and current_shield > 0.0:
-		var absorbed := minf(current_shield, applied)
+		var ignore_armour := float(options.get("armour_ignore", 0.0))
+		applied = maxf(armour_min_damage, amount - maxf(0.0, armour - ignore_armour))
+	var hull_multiplier := float(options.get("hull_multiplier", 1.0))
+	var shield_multiplier := float(options.get("shield_multiplier", 1.0))
+	var shield_block_multiplier := float(options.get("shield_block_multiplier", 1.0))
+	if applied > 0.0 and current_shield > 0.0 and shield_block_multiplier > 0.0:
+		var shield_damage := applied * maxf(shield_multiplier, 0.0)
+		var absorbed := minf(current_shield, shield_damage)
 		current_shield -= absorbed
-		applied -= absorbed
+		if shield_multiplier > 0.0001:
+			applied = maxf(0.0, applied - absorbed / shield_multiplier)
+		else:
+			applied = 0.0
+	applied *= maxf(hull_multiplier, 0.0)
 
 	current_hp = maxf(0.0, current_hp - applied)
 	queue_redraw()
@@ -883,16 +1170,16 @@ func take_damage(amount: float, from_team: int = -1) -> void:
 
 
 func aim_at(world_target: Vector2, delta: float = 1.0) -> void:
-	if turret == null:
-		return
 	var direction := world_target - global_position
 	if direction.length_squared() < 1.0:
 		return
-
-	var target_rotation := direction.angle() + PI * 0.5
-	if turret_config != null and turret_config.angle_limited:
-		target_rotation = _clamp_turret_angle(target_rotation)
-	_rotate_node_toward(turret, target_rotation, _turret_rotation_speed(), delta)
+	var desired_angle := direction.angle() + PI * 0.5
+	for state in _turrets:
+		var sprite_node: Sprite2D = state.get("sprite")
+		var cfg: TurretConfigScript = state.get("config")
+		if sprite_node == null or cfg == null:
+			continue
+		_rotate_node_toward(sprite_node, desired_angle, maxf(cfg.rotation_speed, 0.1), delta)
 
 
 # --- state machine ----------------------------------------------------------
@@ -934,6 +1221,15 @@ func _physics_process(delta: float) -> void:
 			conversion_completed.emit(self, conversion_id)
 			return
 
+	var any_reload := false
+	for state in _turrets:
+		var cooldown := float(state.get("cooldown", 0.0))
+		if cooldown > 0.0:
+			state["cooldown"] = maxf(0.0, cooldown - delta)
+			any_reload = true
+	if any_reload and can_attack:
+		queue_redraw()
+
 	if is_building:
 		_process_building(delta)
 		return
@@ -946,10 +1242,6 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector2.ZERO
 		return
 
-	_fire_cooldown = maxf(0.0, _fire_cooldown - delta)
-	if _fire_cooldown > 0.0 and can_attack and not is_building and _fire_interval() > 3.0:
-		queue_redraw()
-
 	if _forced_enemy != null and not _is_valid_enemy(_forced_enemy):
 		_forced_enemy = null
 		_path.clear()
@@ -961,16 +1253,11 @@ func _physics_process(delta: float) -> void:
 			_engage(_forced_enemy, delta)
 		else:
 			_current_enemy = null
-			_warmup_left = 0.0
+			_reset_turret_warmup()
 			_state = State.MOVING
 			# The target may have moved away from the previous path endpoint.
 			if _path.is_empty() and _pathfinder != null:
-				_path = _pathfinder.find_path_world(
-					global_position,
-					_forced_enemy.global_position,
-					_build_avoid_cells(),
-					_build_blocking_cells()
-				)
+				_path = _find_domain_path(global_position, _forced_enemy.global_position)
 				_path_index = 0
 			_check_stuck(delta)
 			if _reversing:
@@ -1014,7 +1301,7 @@ func _physics_process(delta: float) -> void:
 		_engage(enemy, delta)
 	else:
 		_current_enemy = null
-		_warmup_left = 0.0
+		_reset_turret_warmup()
 		if _has_target:
 			_state = State.MOVING
 			_check_stuck(delta)
@@ -1029,9 +1316,17 @@ func _physics_process(delta: float) -> void:
 func _engage(enemy: Node2D, delta: float) -> void:
 	if _current_enemy != enemy:
 		_current_enemy = enemy
-		_warmup_left = _warmup_time()
+		for state in _turrets:
+			var cfg: TurretConfigScript = state.get("config")
+			if cfg != null:
+				state["warmup_left"] = cfg.warmup_time
 	_state = State.ATTACKING
 	_process_attack(enemy, delta)
+
+
+func _reset_turret_warmup() -> void:
+	for state in _turrets:
+		state["warmup_left"] = 0.0
 
 
 func _is_valid_enemy(node: Node2D) -> bool:
@@ -1051,7 +1346,6 @@ func _find_enemy_in_range() -> Node2D:
 
 	var best: Node2D = null
 	var best_distance := INF
-	var range_limit := _attack_range()
 
 	for node in get_tree().get_nodes_in_group("units"):
 		if node == self or not is_instance_valid(node):
@@ -1061,10 +1355,20 @@ func _find_enemy_in_range() -> Node2D:
 		var other_team = node.get("team")
 		if other_team == null or int(other_team) == team:
 			continue
-		if not _can_target_tags(node):
-			continue
 		var distance := global_position.distance_to(node.global_position)
-		if distance <= range_limit and distance < best_distance:
+		var can_hit := false
+		for state in _turrets:
+			if not bool(state.get("can_attack", false)):
+				continue
+			if not _state_can_target(state, node):
+				continue
+			var cfg: TurretConfigScript = state.get("config")
+			if cfg == null:
+				continue
+			if distance <= cfg.attack_range and distance >= float(state.get("min_range", 0.0)):
+				can_hit = true
+				break
+		if can_hit and distance < best_distance:
 			best = node
 			best_distance = distance
 
@@ -1072,87 +1376,116 @@ func _find_enemy_in_range() -> Node2D:
 
 
 func _process_attack(enemy: Node2D, delta: float) -> void:
-	_stop_body(delta)
-	sprite.frame = 0
+	if not is_building:
+		_stop_body(delta)
+	if _has_idle_anim:
+		_animate_idle(delta)
+	elif sprite != null:
+		sprite.frame = _default_frame
 
-	if not _aim_turret_at(enemy.global_position, delta):
-		return
-	if _warmup_left > 0.0:
-		_warmup_left = maxf(0.0, _warmup_left - delta)
-		return
-	if _fire_cooldown <= 0.0:
-		_fire(enemy)
-		_fire_cooldown = _fire_interval()
+	for state in _turrets:
+		if not bool(state.get("can_attack", false)):
+			continue
+		var cfg: TurretConfigScript = state.get("config")
+		if cfg == null or cfg.projectile == null:
+			continue
+		if not _state_can_target(state, enemy):
+			continue
+		var distance := global_position.distance_to(enemy.global_position)
+		if distance > cfg.attack_range or distance < float(state.get("min_range", 0.0)):
+			continue
+		if not _aim_state_at(state, enemy.global_position, delta):
+			continue
+		var warmup_left := float(state.get("warmup_left", 0.0))
+		if warmup_left > 0.0:
+			state["warmup_left"] = maxf(0.0, warmup_left - delta)
+			continue
+		if float(state.get("cooldown", 0.0)) <= 0.0:
+			if _fire_from_state(state, enemy):
+				state["cooldown"] = cfg.fire_interval
 
 
-func _aim_turret_at(world_target: Vector2, delta: float) -> bool:
-	if turret == null:
+func _aim_state_at(state: Dictionary, world_target: Vector2, delta: float) -> bool:
+	var sprite_node: Sprite2D = state.get("sprite")
+	var cfg: TurretConfigScript = state.get("config")
+	if sprite_node == null or cfg == null:
 		return false
 	var desired_angle := (world_target - global_position).angle() + PI * 0.5
 	var rotation_target := desired_angle
 
-	if turret_config != null and turret_config.angle_limited:
+	if cfg.angle_limited:
 		var relative := wrapf(desired_angle - sprite.rotation, -PI, PI)
-		var min_angle := deg_to_rad(turret_config.min_angle_deg)
-		var max_angle := deg_to_rad(turret_config.max_angle_deg)
+		var min_angle := deg_to_rad(cfg.min_angle_deg)
+		var max_angle := deg_to_rad(cfg.max_angle_deg)
 		if relative < min_angle or relative > max_angle:
 			rotation_target = sprite.rotation + clampf(relative, min_angle, max_angle)
-			_rotate_node_toward(turret, rotation_target, _turret_rotation_speed(), delta)
+			_rotate_node_toward(
+				sprite_node, rotation_target, maxf(cfg.rotation_speed, 0.1), delta
+			)
 			return false
 
-	_rotate_node_toward(turret, rotation_target, _turret_rotation_speed(), delta)
-	var error := absf(wrapf(turret.rotation - desired_angle, -PI, PI))
+	_rotate_node_toward(
+		sprite_node, rotation_target, maxf(cfg.rotation_speed, 0.1), delta
+	)
+	var error := absf(wrapf(sprite_node.rotation - desired_angle, -PI, PI))
 	return error <= deg_to_rad(6.0)
 
 
-func _fire(enemy: Node2D) -> void:
-	if muzzle == null:
-		return
+func _fire_from_state(state: Dictionary, enemy: Node2D) -> bool:
+	var muzzle_node: Marker2D = state.get("muzzle")
+	if muzzle_node == null:
+		return false
 	if not _is_valid_enemy(enemy):
-		return
-	if turret_config == null or turret_config.projectile == null:
-		return
+		return false
+	var cfg: TurretConfigScript = state.get("config")
+	if cfg == null or cfg.projectile == null:
+		return false
 
 	var bullet: BulletScript = BulletScene.instantiate()
 	var container := get_tree().get_first_node_in_group("projectile_container")
 	if container == null:
 		container = get_tree().current_scene
 	if container == null:
-		return
-	if not _can_pay_shot_cost():
-		return
+		return false
+	if not _can_pay_shot_cost(state):
+		return false
 
-	_pay_shot_cost()
+	_pay_shot_cost(state)
 	container.add_child(bullet)
-	bullet.global_position = muzzle.global_position
-	bullet.setup(turret_config.projectile, self, enemy)
+	bullet.global_position = muzzle_node.global_position
+	bullet.setup(cfg.projectile, self, enemy)
 
 	if _fire_audio != null:
 		_fire_audio.play()
 
-	_start_recoil()
+	_start_recoil(state)
+	return true
 
 
-func _shot_energy_cost() -> float:
-	var cost := energy_usage
-	if resource_usage.has("energy"):
-		cost += float(resource_usage["energy"])
+func _shot_energy_cost(state: Dictionary) -> float:
+	var cost := float(state.get("energy_usage", 0.0))
+	var usage = state.get("resource_usage", {})
+	if usage is Dictionary and usage.has("energy"):
+		cost += float(usage["energy"])
 	return cost
 
 
-func _can_pay_shot_cost() -> bool:
-	var energy_cost := _shot_energy_cost()
+func _can_pay_shot_cost(state: Dictionary) -> bool:
+	var energy_cost := _shot_energy_cost(state)
 	if energy_cost > 0.0:
 		if energy_max <= 0.0 or _energy_depleted:
 			return false
 		if current_energy + 0.0001 < energy_cost:
 			return false
+	var usage = state.get("resource_usage", {})
+	if not (usage is Dictionary):
+		return true
 
-	for resource_id in resource_usage.keys():
+	for resource_id in usage.keys():
 		var key := str(resource_id)
 		if key == "energy":
 			continue
-		var amount := float(resource_usage[resource_id])
+		var amount := float(usage[resource_id])
 		if amount <= 0.0:
 			continue
 		match key:
@@ -1168,20 +1501,24 @@ func _can_pay_shot_cost() -> bool:
 	return true
 
 
-func _pay_shot_cost() -> void:
-	var energy_cost := _shot_energy_cost()
+func _pay_shot_cost(state: Dictionary) -> void:
+	var usage = state.get("resource_usage", {})
+	var energy_cost := _shot_energy_cost(state)
 	if energy_cost > 0.0 and energy_max > 0.0:
 		current_energy = maxf(0.0, current_energy - energy_cost)
 		if current_energy <= 0.0001:
 			current_energy = 0.0
 			if energy_needs_full:
 				_energy_depleted = true
+	if not (usage is Dictionary):
+		queue_redraw()
+		return
 
-	for resource_id in resource_usage.keys():
+	for resource_id in usage.keys():
 		var key := str(resource_id)
 		if key == "energy":
 			continue
-		var amount := float(resource_usage[resource_id])
+		var amount := float(usage[resource_id])
 		if amount <= 0.0:
 			continue
 		match key:
@@ -1195,34 +1532,38 @@ func _pay_shot_cost() -> void:
 	queue_redraw()
 
 
-func _start_recoil() -> void:
-	if turret_config == null or turret_config.recoil_max_distance <= 0.0:
+func _start_recoil(state: Dictionary) -> void:
+	var cfg: TurretConfigScript = state.get("config")
+	if cfg == null or cfg.recoil_max_distance <= 0.0:
 		return
-	_recoil_distance = 0.0
-	_recoil_back = true
+	state["recoil_distance"] = 0.0
+	state["recoil_back"] = true
 
 
 func _update_recoil(delta: float) -> void:
-	if turret == null or turret_config == null:
-		return
-
-	var max_distance := turret_config.recoil_max_distance
-	if max_distance <= 0.0:
-		_recoil_distance = 0.0
-		turret.position = _turret_base_position
-		return
-
-	if _recoil_back:
-		var back_speed := maxf(turret_config.recoil_back_speed, 1.0)
-		_recoil_distance = minf(_recoil_distance + back_speed * delta, max_distance)
-		if _recoil_distance >= max_distance:
-			_recoil_back = false
-	else:
-		var recover_speed := maxf(turret_config.recoil_recover_speed, 1.0)
-		_recoil_distance = maxf(_recoil_distance - recover_speed * delta, 0.0)
-
-	var recoil_offset := -Vector2.UP.rotated(turret.rotation) * _recoil_distance
-	turret.position = _turret_base_position + recoil_offset
+	for state in _turrets:
+		var sprite_node: Sprite2D = state.get("sprite")
+		var cfg: TurretConfigScript = state.get("config")
+		if sprite_node == null or cfg == null:
+			continue
+		var base_position: Vector2 = state.get("base_position", sprite_node.position)
+		var max_distance := cfg.recoil_max_distance
+		if max_distance <= 0.0:
+			state["recoil_distance"] = 0.0
+			sprite_node.position = base_position
+			continue
+		var distance := float(state.get("recoil_distance", 0.0))
+		if bool(state.get("recoil_back", false)):
+			var back_speed := maxf(cfg.recoil_back_speed, 1.0)
+			distance = minf(distance + back_speed * delta, max_distance)
+			if distance >= max_distance:
+				state["recoil_back"] = false
+		else:
+			var recover_speed := maxf(cfg.recoil_recover_speed, 1.0)
+			distance = maxf(distance - recover_speed * delta, 0.0)
+		state["recoil_distance"] = distance
+		var recoil_offset := -Vector2.UP.rotated(sprite_node.rotation) * distance
+		sprite_node.position = base_position + recoil_offset
 
 
 func _process_move(delta: float) -> void:
@@ -1292,9 +1633,7 @@ func _process_reverse(delta: float) -> void:
 		var can_reverse := true
 		if _map_data != null:
 			var lookahead := global_position + back * MapDataScript.TILE_SIZE * 0.6
-			can_reverse = _map_data.is_walkable_world(
-				lookahead, MapDataScript.LAVA_EDGE_MARGIN
-			)
+			can_reverse = _is_walkable_world(lookahead, MapDataScript.LAVA_EDGE_MARGIN)
 
 		if can_reverse:
 			var previous_position := global_position
@@ -1302,9 +1641,7 @@ func _process_reverse(delta: float) -> void:
 			move_and_slide()
 			_push_collided_units(delta)
 			_clamp_to_map()
-			if _map_data != null and not _map_data.is_walkable_world(
-				global_position, MapDataScript.LAVA_EDGE_MARGIN
-			):
+			if _map_data != null and not _is_walkable_world(global_position, MapDataScript.LAVA_EDGE_MARGIN):
 				global_position = previous_position
 				velocity = Vector2.ZERO
 			_animate_tracks(delta)
@@ -1349,9 +1686,7 @@ func _repath_current_goal() -> void:
 	else:
 		return
 
-	_path = _pathfinder.find_path_world(
-		global_position, destination, _build_avoid_cells(), _build_blocking_cells()
-	)
+	_path = _find_domain_path(global_position, destination)
 	_path_index = 0
 	_progress_position = global_position
 	_stuck_timer = 0.0
@@ -1413,12 +1748,7 @@ func _start_build_target(building: Node) -> void:
 	_reset_stuck_tracking()
 
 	if _pathfinder != null:
-		_path = _pathfinder.find_path_world(
-			global_position,
-			building.global_position,
-			_build_avoid_cells(),
-			_build_blocking_cells()
-		)
+		_path = _find_domain_path(global_position, building.global_position)
 
 	_state = State.MOVING
 
@@ -1445,14 +1775,25 @@ func begin_repair(building: Node) -> void:
 	_reset_stuck_tracking()
 
 	if _pathfinder != null:
-		_path = _pathfinder.find_path_world(
-			global_position,
-			building.global_position,
-			_build_avoid_cells(),
-			_build_blocking_cells()
-		)
+		_path = _find_domain_path(global_position, building.global_position)
 
 	_state = State.MOVING
+
+
+func _building_contact_distance(target) -> float:
+	if target == null or not is_instance_valid(target):
+		return INF
+	var center_distance: float = global_position.distance_to(target.global_position)
+	var cells = target.get("construction_footprint_cells")
+	var local := UnitDB.footprint_local_rect(cells)
+	if local.size.x <= 0.0 or local.size.y <= 0.0:
+		return center_distance
+	var world_rect := Rect2(target.global_position + local.position, local.size)
+	var closest := Vector2(
+		clampf(global_position.x, world_rect.position.x, world_rect.end.x),
+		clampf(global_position.y, world_rect.position.y, world_rect.end.y)
+	)
+	return minf(center_distance, global_position.distance_to(closest))
 
 
 func _process_repair_target(delta: float) -> void:
@@ -1471,16 +1812,11 @@ func _process_repair_target(delta: float) -> void:
 			_state = State.IDLE
 		return
 
-	var distance := global_position.distance_to(_repair_target.global_position)
+	var distance := _building_contact_distance(_repair_target)
 	if distance > build_contact_range:
 		_state = State.MOVING
 		if _path.is_empty() and _pathfinder != null:
-			_path = _pathfinder.find_path_world(
-				global_position,
-				_repair_target.global_position,
-				_build_avoid_cells(),
-				_build_blocking_cells()
-			)
+			_path = _find_domain_path(global_position, _repair_target.global_position)
 			_path_index = 0
 		_hide_build_beam()
 		_check_stuck(delta)
@@ -1508,16 +1844,11 @@ func _process_build_target(delta: float) -> void:
 		_start_next_build()
 		return
 
-	var distance := global_position.distance_to(_build_target.global_position)
+	var distance := _building_contact_distance(_build_target)
 	if distance > build_contact_range:
 		_state = State.MOVING
 		if _path.is_empty() and _pathfinder != null:
-			_path = _pathfinder.find_path_world(
-				global_position,
-				_build_target.global_position,
-				_build_avoid_cells(),
-				_build_blocking_cells()
-			)
+			_path = _find_domain_path(global_position, _build_target.global_position)
 			_path_index = 0
 		_hide_build_beam()
 		_check_stuck(delta)
@@ -1689,9 +2020,7 @@ func _move_toward_point(point: Vector2, delta: float, stop_at: float) -> void:
 
 	# Terrain is data, not a physics body: reject a step that would carry the
 	# unit into blocking terrain. Lava keeps a small overlap margin.
-	if _map_data != null and not _map_data.is_walkable_world(
-		global_position, MapDataScript.LAVA_EDGE_MARGIN
-	):
+	if _map_data != null and not _is_walkable_world(global_position, MapDataScript.LAVA_EDGE_MARGIN):
 		global_position = previous_position
 		velocity = velocity.move_toward(Vector2.ZERO, deceleration * delta)
 
@@ -1705,23 +2034,17 @@ func _move_toward_point(point: Vector2, delta: float, stop_at: float) -> void:
 ## and lava/cliff borders instead of freezing against them.
 func _terrain_safe_direction(direction: Vector2) -> Vector2:
 	var lookahead := MapDataScript.TILE_SIZE * 0.7
-	if _map_data.is_walkable_world(
-		global_position + direction * lookahead, MapDataScript.LAVA_EDGE_MARGIN
-	):
+	if _is_walkable_world(global_position + direction * lookahead, MapDataScript.LAVA_EDGE_MARGIN):
 		return direction
 
 	if absf(direction.x) > 0.01:
 		var x_dir := Vector2(signf(direction.x), 0.0)
-		if _map_data.is_walkable_world(
-			global_position + x_dir * lookahead, MapDataScript.LAVA_EDGE_MARGIN
-		):
+		if _is_walkable_world(global_position + x_dir * lookahead, MapDataScript.LAVA_EDGE_MARGIN):
 			return x_dir
 
 	if absf(direction.y) > 0.01:
 		var y_dir := Vector2(0.0, signf(direction.y))
-		if _map_data.is_walkable_world(
-			global_position + y_dir * lookahead, MapDataScript.LAVA_EDGE_MARGIN
-		):
+		if _is_walkable_world(global_position + y_dir * lookahead, MapDataScript.LAVA_EDGE_MARGIN):
 			return y_dir
 
 	return Vector2.ZERO
@@ -1745,6 +2068,22 @@ func _process_building(delta: float) -> void:
 			_start_next_production()
 			queue_redraw()
 
+	if can_attack and _has_attack_turret():
+		var enemy := _find_enemy_in_range()
+		if enemy != null:
+			if _current_enemy != enemy:
+				_current_enemy = enemy
+				for state in _turrets:
+					var cfg: TurretConfigScript = state.get("config")
+					if cfg != null:
+						state["warmup_left"] = cfg.warmup_time
+			_process_attack(enemy, delta)
+		else:
+			_current_enemy = null
+
+	if _has_idle_anim:
+		_animate_idle(delta)
+
 	if team != 0:
 		return
 	if generation_resources.is_empty() and can_generate_credits and generation_credits != 0:
@@ -1764,7 +2103,29 @@ func _process_building(delta: float) -> void:
 
 func _process_idle(delta: float) -> void:
 	_stop_body(delta)
-	sprite.frame = 0
+	if _has_idle_anim:
+		_animate_idle(delta)
+	elif sprite != null:
+		sprite.frame = _default_frame
+
+
+func _animate_idle(delta: float) -> void:
+	if sprite == null:
+		return
+	_idle_time += delta
+	var span := _idle_end - _idle_start + 1
+	if span <= 1:
+		sprite.frame = _idle_start
+		return
+	var step := int(_idle_time * _idle_speed)
+	if _idle_pingpong:
+		var period := maxi(span * 2 - 2, 1)
+		var phase := step % period
+		if phase >= span:
+			phase = period - phase
+		sprite.frame = _idle_start + phase
+	else:
+		sprite.frame = _idle_start + (step % span)
 
 
 func _stop_body(delta: float) -> void:
@@ -1787,7 +2148,7 @@ func receive_push(direction: Vector2, amount: float) -> void:
 	if _map_data != null:
 		var lookahead := global_position + push * 2.0
 		var cell := _map_data.world_to_cell(lookahead)
-		if not _map_data.is_walkable(cell.x, cell.y):
+		if not _is_walkable_cell(cell):
 			return
 
 	global_position += push
@@ -1833,6 +2194,8 @@ func _rotate_node_toward(node: Node2D, target_angle: float, speed: float, delta:
 
 
 func _clamp_turret_angle(desired_angle: float) -> float:
+	if turret_config == null:
+		return desired_angle
 	var relative := wrapf(desired_angle - sprite.rotation, -PI, PI)
 	var min_angle := deg_to_rad(turret_config.min_angle_deg)
 	var max_angle := deg_to_rad(turret_config.max_angle_deg)
@@ -1840,6 +2203,16 @@ func _clamp_turret_angle(desired_angle: float) -> float:
 
 
 func _attack_range() -> float:
+	var best := 0.0
+	if not _turrets.is_empty():
+		for state in _turrets:
+			if not bool(state.get("can_attack", false)):
+				continue
+			var cfg: TurretConfigScript = state.get("config")
+			if cfg != null:
+				best = maxf(best, cfg.attack_range)
+		if best > 0.0:
+			return best
 	if turret_config != null and turret_config.attack_range > 0.0:
 		return turret_config.attack_range
 	return attack_range
@@ -1974,10 +2347,20 @@ func _draw_status_bars() -> void:
 			"color": Color(1.0, 0.65, 0.2, 0.85),
 		})
 
-	var fire_interval := _fire_interval()
-	if can_attack and not is_building and fire_interval > 3.0 and _fire_cooldown > 0.0:
+	var reload_ratio := -1.0
+	for state in _turrets:
+		if not bool(state.get("can_attack", false)):
+			continue
+		var cfg: TurretConfigScript = state.get("config")
+		if cfg == null or cfg.fire_interval <= 3.0:
+			continue
+		var cooldown := float(state.get("cooldown", 0.0))
+		if cooldown > 0.0:
+			var ratio := clampf(1.0 - cooldown / maxf(cfg.fire_interval, 0.001), 0.0, 1.0)
+			reload_ratio = maxf(reload_ratio, ratio)
+	if can_attack and reload_ratio >= 0.0:
 		bars.append({
-			"ratio": clampf(1.0 - _fire_cooldown / maxf(fire_interval, 0.001), 0.0, 1.0),
+			"ratio": reload_ratio,
 			"color": Color(1.0, 0.9, 0.4, 0.9),
 		})
 
@@ -2029,15 +2412,20 @@ func _draw() -> void:
 		draw_line(Vector2.ZERO, rally_local, Color(1.0, 0.9, 0.35, 0.95), 2.5)
 
 	if _show_range:
-		draw_arc(
-			Vector2.ZERO,
-			_attack_range(),
-			0.0,
-			TAU,
-			96,
-			Color(0.3, 1.0, 0.5, 0.22),
-			1.5
-		)
+		var ranges := get_turret_ranges()
+		if ranges.is_empty() and can_attack:
+			ranges = [_attack_range()]
+		for range_value in ranges:
+			if float(range_value) > 0.0:
+				draw_arc(
+					Vector2.ZERO,
+					float(range_value),
+					0.0,
+					TAU,
+					96,
+					Color(0.3, 1.0, 0.5, 0.22),
+					1.5
+				)
 
 	var target = _indicator_target()
 	if target == null:

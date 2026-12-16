@@ -171,6 +171,7 @@ func _spawn_building(unit_id: String, cell: Vector2i, team: int, controlled: boo
 	if team != 0:
 		building.modulate = Color(1.0, 0.55, 0.55, 1.0)
 	_configure_world_entity(building)
+	_push_units_out_of_building(building)
 	return building
 
 
@@ -784,7 +785,8 @@ func _on_production_completed(building: Node, unit_id: String) -> void:
 	var footprint_rect := UnitDB.footprint_local_rect(building.get("footprint_cells"))
 	var exit_bottom := footprint_rect.end.y if footprint_rect.size.y > 0.0 else 20.0
 	var exit_world: Vector2 = building.global_position + Vector2(0.0, exit_bottom + 6.0)
-	var cell := _find_exit_cell(exit_world)
+	var domain := _unit_domain(unit_id)
+	var cell := _find_exit_cell(exit_world, domain)
 	if cell.x < 0:
 		if controlled:
 			hud.set_status("%s 生产完成，但没有空位" % UnitDB.get_display_name(unit_id))
@@ -795,7 +797,7 @@ func _on_production_completed(building: Node, unit_id: String) -> void:
 		if bool(building.get("has_rally")):
 			unit.move_to(building.get("rally_point"))
 		else:
-			var down_cell := _find_downward_cell(cell, 4)
+			var down_cell := _find_downward_cell(cell, 4, domain)
 			if down_cell != cell:
 				unit.move_to(map.cell_to_world_center(down_cell))
 
@@ -803,27 +805,39 @@ func _on_production_completed(building: Node, unit_id: String) -> void:
 		hud.set_status("%s 已生产" % UnitDB.get_display_name(unit_id))
 
 
-func _find_exit_cell(world_position: Vector2) -> Vector2i:
+func _unit_domain(unit_id: String) -> String:
+	var data := UnitDB.get_data(unit_id)
+	var movement_type := str(data.get("movement_type", "")).to_upper()
+	var tag := int(data.get("unit_tag", 0))
+	if movement_type.contains("WATER") or tag == 2:
+		return "water"
+	if movement_type.contains("AIR") or tag == 1:
+		return "air"
+	return "land"
+
+
+func _find_exit_cell(world_position: Vector2, domain: String = "land", max_radius: int = 8) -> Vector2i:
 	var center := map.world_to_cell(world_position)
-	for dy in range(0, 3):
-		for dx in [0, -1, 1, -2, 2]:
-			var cell: Vector2i = center + Vector2i(dx, dy)
-			if not map.in_bounds(cell.x, cell.y):
-				continue
-			if not map.is_walkable(cell.x, cell.y):
-				continue
-			if _is_cell_occupied(cell):
-				continue
-			return cell
-	return _find_free_cell_near(world_position, 4)
+	if domain == "land":
+		for dy in range(0, 3):
+			for dx in [0, -1, 1, -2, 2]:
+				var cell: Vector2i = center + Vector2i(dx, dy)
+				if not map.in_bounds(cell.x, cell.y):
+					continue
+				if not map.is_walkable_for_domain(cell.x, cell.y, domain):
+					continue
+				if _is_cell_occupied(cell):
+					continue
+				return cell
+	return _find_free_cell_near_domain(world_position, max_radius, domain)
 
 
-func _find_downward_cell(from: Vector2i, depth: int) -> Vector2i:
+func _find_downward_cell(from: Vector2i, depth: int, domain: String = "land") -> Vector2i:
 	for dy in range(1, depth + 1):
 		var cell: Vector2i = from + Vector2i(0, dy)
 		if not map.in_bounds(cell.x, cell.y):
 			continue
-		if map.is_walkable(cell.x, cell.y):
+		if map.is_walkable_for_domain(cell.x, cell.y, domain):
 			return cell
 	return from
 
@@ -853,32 +867,91 @@ func _unit_footprint_world_cells(unit, field: String) -> Array:
 	return result
 
 
-func _building_area_free(anchor_cell: Vector2i, construction_cells: Array, collision_cells: Array) -> bool:
+func _building_area_free(anchor_cell: Vector2i, construction_cells: Array, _collision_cells: Array) -> bool:
 	var occupied_cells: Dictionary = {}
 	for c in UnitDB.footprint_world_cells(construction_cells, anchor_cell):
 		occupied_cells[c] = true
 	if occupied_cells.is_empty():
 		occupied_cells[anchor_cell] = true
 
+	# Units never block building placement (soft collision); only existing
+	# buildings' occupancy footprints block the new building.
 	for unit in get_tree().get_nodes_in_group("units"):
 		if not is_instance_valid(unit) or not unit.has_method("is_alive") or not unit.is_alive():
 			continue
-		if bool(unit.get("is_building")):
-			# Building occupancy (constructionFootprint) blocks other buildings;
-			# units may still walk through this area.
-			var existing_cells := _unit_footprint_world_cells(unit, "construction_footprint_cells")
-			if existing_cells.is_empty():
-				existing_cells = _unit_footprint_world_cells(unit, "footprint_cells")
-			for c in existing_cells:
-				if occupied_cells.has(c):
-					return false
-		else:
-			var unit_cell := map.world_to_cell(unit.global_position)
-			if occupied_cells.has(unit_cell):
-				return false
-			if UnitDB.footprint_contains_cell(collision_cells, anchor_cell, unit_cell):
+		if not bool(unit.get("is_building")):
+			continue
+		var existing_cells := _unit_footprint_world_cells(unit, "construction_footprint_cells")
+		if existing_cells.is_empty():
+			existing_cells = _unit_footprint_world_cells(unit, "footprint_cells")
+		for c in existing_cells:
+			if occupied_cells.has(c):
 				return false
 	return true
+
+
+func _push_units_out_of_building(building) -> void:
+	if building == null or not is_instance_valid(building):
+		return
+	var anchor := map.world_to_cell(building.global_position)
+	var fp_cells = building.get("footprint_cells")
+	if not (fp_cells is Array) or fp_cells.size() < 4:
+		return
+	var blocked_cells := UnitDB.footprint_world_cells(fp_cells, anchor)
+	if blocked_cells.is_empty():
+		return
+	for unit in get_tree().get_nodes_in_group("units"):
+		if unit == building or not is_instance_valid(unit):
+			continue
+		if not unit.has_method("is_alive") or not unit.is_alive():
+			continue
+		if bool(unit.get("is_building")):
+			continue
+		var unit_cell := map.world_to_cell(unit.global_position)
+		var inside := UnitDB.footprint_contains_cell(fp_cells, anchor, unit_cell)
+		if not inside:
+			var local_rect := UnitDB.footprint_local_rect(fp_cells)
+			var world_rect := Rect2(
+				building.global_position + local_rect.position, local_rect.size
+			)
+			inside = world_rect.has_point(unit.global_position)
+		if not inside:
+			continue
+		var dest := _find_nearest_free_cell(unit.global_position, blocked_cells, 8)
+		if dest.x >= 0:
+			var dest_world := map.cell_to_world_center(dest)
+			if unit.has_method("displace_to"):
+				unit.call("displace_to", dest_world)
+			else:
+				unit.global_position = dest_world
+
+
+func _find_nearest_free_cell(origin_world: Vector2, blocked_cells: Array, max_radius: int) -> Vector2i:
+	var origin_cell := map.world_to_cell(origin_world)
+	var blocked: Dictionary = {}
+	for c in blocked_cells:
+		blocked[c] = true
+	for r in range(0, max_radius + 1):
+		var best := Vector2i(-1, -1)
+		var best_distance := INF
+		for oy in range(-r, r + 1):
+			for ox in range(-r, r + 1):
+				if maxi(absi(ox), absi(oy)) != r:
+					continue
+				var cell := origin_cell + Vector2i(ox, oy)
+				if not map.in_bounds(cell.x, cell.y):
+					continue
+				if not map.is_walkable(cell.x, cell.y):
+					continue
+				if blocked.has(cell) or _is_cell_occupied(cell):
+					continue
+				var dist := Vector2(ox, oy).length_squared()
+				if dist < best_distance:
+					best_distance = dist
+					best = cell
+		if best.x >= 0:
+			return best
+	return Vector2i(-1, -1)
 
 
 ## Validates a building placement at an anchor cell. `check_range` is false
@@ -907,8 +980,15 @@ func _check_building_placement(
 			terrain_cells[c] = true
 	if terrain_cells.is_empty():
 		terrain_cells[cell] = true
+	var domain := _unit_domain(building_id)
 	for c in terrain_cells.keys():
-		if not map.in_bounds(c.x, c.y) or not map.is_buildable(c.x, c.y):
+		if not map.in_bounds(c.x, c.y):
+			return {"ok": false, "reason": "无法在此建造"}
+		if domain == "water":
+			# Naval yards may straddle shoreline water and buildable land.
+			if not (map.is_water(c.x, c.y) or map.is_buildable(c.x, c.y)):
+				return {"ok": false, "reason": "无法在此建造"}
+		elif not map.is_buildable(c.x, c.y):
 			return {"ok": false, "reason": "无法在此建造"}
 
 	if check_range and not _has_builder_in_range(builders, map.cell_to_world_center(cell)):
@@ -939,8 +1019,16 @@ func _is_cell_occupied(cell: Vector2i) -> bool:
 
 
 func _find_free_cell_near(world_position: Vector2, max_radius: int) -> Vector2i:
+	return _find_free_cell_near_domain(world_position, max_radius, "land")
+
+
+func _find_free_cell_near_domain(
+	world_position: Vector2,
+	max_radius: int,
+	domain: String = "land"
+) -> Vector2i:
 	var center := map.world_to_cell(world_position)
-	for radius in range(2, max_radius + 1):
+	for radius in range(1, max_radius + 1):
 		var best := Vector2i(-1, -1)
 		var best_distance := INF
 		for oy in range(-radius, radius + 1):
@@ -950,7 +1038,7 @@ func _find_free_cell_near(world_position: Vector2, max_radius: int) -> Vector2i:
 				var cell := center + Vector2i(ox, oy)
 				if not map.in_bounds(cell.x, cell.y):
 					continue
-				if not map.is_walkable(cell.x, cell.y):
+				if not map.is_walkable_for_domain(cell.x, cell.y, domain):
 					continue
 				if _is_cell_occupied(cell):
 					continue
@@ -1189,7 +1277,7 @@ func _update_unit_indicators() -> void:
 		unit.set_show_range(false)
 	if _selected_units.size() == 1:
 		var unit = _selected_units[0]
-		if bool(unit.get("can_attack")) and not bool(unit.get("is_building")):
+		if bool(unit.get("can_attack")):
 			unit.set_show_range(true)
 
 

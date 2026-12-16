@@ -39,9 +39,9 @@ const LAVA_EDGE_MARGIN := 10.0
 
 const DEMO_MAP := [
 	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+	"~~~~~~~~~~~.,,.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~.,,,.~~~~~~~~~~~~",
+	"~~~~~~~~~~.,,,,.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~.,,,#,.~~~~~~~~~~~",
+	"~~~~~~~~~~.,,##,~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~.,,,#,.~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~**~~~~~~~~~~~~~~~~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~~~~~~~~******************~~~~~~~~~~~~~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~iiiiiiiii**********************ss~~~~~~~~~~~~~~~",
@@ -65,15 +65,15 @@ const DEMO_MAP := [
 	"~~~~~~..,,,,,,,,,,,,,,,,,,,,,,,,,,dddddddddddddd#,,,,,,,##..~~~~",
 	"~~~~~~~~..,,,..w..,,,,,,,,,,,,,,,###,,,,,,,,,,,##,,,,,,...~~~~~~",
 	"~~~~~~~~~~.,wwwwwww,,,,,,,,,,,,,,###,,,,,,,,,,,ss,,,,,.~~~~~~~~~",
-	"~~~~~~~~~~~.wwwwwww.,,,,,,,,,,,,,,,,,,,,,,,,,,,ss,,,..~~~~~~~~~~",
-	"~~~~~~~~~~~~wwwwwww,,,,,,,,,,,,,,,,,,,,,,,,,,,,ss,,.~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~.w..,,,,,,,,,,,,,,,,,,,,,,,,,,,,,ss..~~~~~~~~~~~~~",
+	"~~.,,~~~~~~.wwwwwww.,,,,,,,,,,,,,,,,,,,,,,,,,,,ss,,,..~~~~~~~~~~",
+	"~.,,.,~~~~~~wwwwwww,,,,,,,,,,,,,,,,,,,,,,,,,,,,ss,,.~~~~~~~~~~~~",
+	"~~.,,~~~~~~~~~.w..,,,,,,,,,,,,,,,,,,,,,,,,,,,,,ss..~~~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~~~....,,,,,,,,,,,,,,,,,,,,,....ss~~~~~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~~~~~~~...,,,,,,....,,,,....~~~~~~~~~~~~~~~~~~~~~",
 	"~~~~~~~~~~~~~~~~~~~~~~~~~......~~~~....~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-	"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+	"~~~~~~~~~.,,,.~~~~~~~~~~~~~~.,,.,~~~~~~~~~~~~~~~~.,,.,.~~~~~~~~~",
+	"~~~~~~~~.,,#,,.~~~~~~~~~~~~.,,,,.,~~~~~~~~~~~~~~.,,,#,,.~~~~~~~~",
+	"~~~~~~~~~.,,,.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~.,,.,.~~~~~~~~~",
 ]
 
 const CHAR_TO_TERRAIN := {
@@ -184,6 +184,40 @@ func get_terrain_color(terrain: int) -> Color:
 
 func is_walkable(x: int, y: int) -> bool:
 	return bool(get_info(get_terrain(x, y)).get("walkable", false))
+
+
+func is_water(x: int, y: int) -> bool:
+	var terrain := get_terrain(x, y)
+	return terrain == Terrain.DEEP_WATER or terrain == Terrain.WATER or terrain == Terrain.SHALLOW_WATER
+
+
+## Domain-aware walkability: ordinary land units use is_walkable; naval units
+## can travel on all water cells; air units can fly over any in-bounds terrain.
+func is_walkable_for_domain(x: int, y: int, domain: String = "land") -> bool:
+	if not in_bounds(x, y):
+		return false
+	match domain:
+		"water":
+			return is_water(x, y)
+		"air":
+			return true
+		_:
+			return is_walkable(x, y)
+
+
+func is_walkable_world_for_domain(
+	world_position: Vector2,
+	domain: String = "land",
+	edge_margin: float = 0.0
+) -> bool:
+	if domain == "land":
+		return is_walkable_world(world_position, edge_margin)
+	var cell := world_to_cell(world_position)
+	if not in_bounds(cell.x, cell.y):
+		return false
+	if domain == "water":
+		return is_water(cell.x, cell.y)
+	return true
 
 
 ## Walkability for a world position. With a positive edge margin, a point just

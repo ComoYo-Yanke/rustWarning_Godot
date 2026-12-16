@@ -19,6 +19,7 @@ var _resources: Dictionary = {}
 var _overrides: Dictionary = {}
 var _texture_cache: Dictionary = {}
 var _preview_cache: Dictionary = {}
+var _turret_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -35,6 +36,7 @@ func reload() -> void:
 	_overrides.clear()
 	_texture_cache.clear()
 	_preview_cache.clear()
+	_turret_cache.clear()
 
 	var roots: Array = []
 	var mod_manager := get_node_or_null("/root/ModManager")
@@ -501,7 +503,13 @@ func _build_unit_record(unit_id: String, sections: Dictionary, path: String) -> 
 	data["turn_speed"] = turn_value
 	data["stop_distance"] = _as_float(movement.get("stopDistance", 6.0))
 
+	data["movement_type"] = str(movement.get("movementType", "")).strip_edges().to_upper()
 	data["unit_tag"] = _tag_index(data["tags"])
+	if int(data["unit_tag"]) == 0:
+		if data["movement_type"].contains("WATER"):
+			data["unit_tag"] = 2
+		elif data["movement_type"].contains("AIR"):
+			data["unit_tag"] = 1
 
 	var actions: Array = []
 	var action_order := 0
@@ -1249,24 +1257,80 @@ func get_graphics(unit_id: String) -> Dictionary:
 		return {}
 	var sections: Dictionary = data.get("__sections", {})
 	var graphics: Dictionary = sections.get("graphics", {})
-	var turret: Dictionary = sections.get("turret_1", sections.get("turret", {}))
 	var dir := str(data.get("__dir", ""))
-
+	var image_path := _resolve_path(dir, graphics.get("image", ""))
 	var frames := _as_int(graphics.get("total_frames", graphics.get("totalFrames", 1)))
-	var muzzle_x := _as_float(graphics.get("muzzleOffsetX", turret.get("muzzleOffsetX", 0.0)))
-	var muzzle_y := _as_float(graphics.get("muzzleOffsetY", turret.get("muzzleOffsetY", -20.0)))
+	if graphics.has("frame_width"):
+		var pre_tex := get_texture(image_path)
+		var frame_w := _as_float(graphics.get("frame_width"))
+		if pre_tex != null and frame_w > 0.0:
+			frames = maxi(1, int(float(pre_tex.get_width()) / frame_w))
+	frames = maxi(frames, 1)
+
+	var image_scale := _as_float(graphics.get("imageScale", 1.0))
+	var scale_to := _as_float(graphics.get("scaleImagesTo", 0.0))
+	if scale_to > 0.0:
+		var body_tex := get_texture(image_path)
+		if body_tex != null:
+			var frame_width_px := float(body_tex.get_width()) / float(frames)
+			if frame_width_px > 0.0:
+				image_scale = (scale_to / frame_width_px) * image_scale
+
+	var default_frame := _as_int(graphics.get("default_frame", graphics.get("frame", 0)))
+	var idle_start := _as_int(graphics.get("animation_idle_start", 0))
+	var idle_end := _as_int(graphics.get("animation_idle_end", 0))
+	var idle_speed := _as_float(graphics.get("animation_idle_speed", 8.0))
+	var idle_pingpong := _as_bool(graphics.get("animation_idle_pingpong", false))
+	var moving_start := _as_int(graphics.get("animation_moving_start", 0))
+	var moving_end := _as_int(graphics.get(
+		"animation_moving_end", maxi(frames - 1, 0)
+	))
+	var moving_speed := _as_float(graphics.get("animation_moving_speed", 8.0))
+	var shadow_raw := str(graphics.get("image_shadow", "")).strip_edges()
+	var shadow_path := ""
+	if not shadow_raw.is_empty() and shadow_raw.to_upper() != "NONE" and shadow_raw.to_upper() != "AUTO":
+		shadow_path = _resolve_path(dir, shadow_raw)
+	var shadow_mode := "none"
+	if shadow_raw.to_upper() == "AUTO":
+		shadow_mode = "auto"
+	elif not shadow_path.is_empty():
+		shadow_mode = "image"
+
+	var default_turret_path := _resolve_path(
+		dir, graphics.get("image_turret", graphics.get("imageTurret", ""))
+	)
+	var turret_target_width := _as_float(graphics.get("scaleTurretImagesTo", 0.0))
+	var turret_scale_multiplier := _as_float(graphics.get("turretImageScale", 1.0))
+	var turret_default_scale := _compute_turret_scale(
+		default_turret_path, turret_target_width, turret_scale_multiplier
+	)
+	var legacy_turret: Dictionary = sections.get("turret_1", sections.get("turret", {}))
+	var legacy_muzzle_x := _as_float(graphics.get("muzzleOffsetX", legacy_turret.get("muzzleOffsetX", 0.0)))
+	var legacy_muzzle_y := _as_float(graphics.get("muzzleOffsetY", legacy_turret.get("muzzleOffsetY", -20.0)))
 
 	return {
-		"image": _resolve_path(dir, graphics.get("image", "")),
-		"image_scale": _as_float(graphics.get("imageScale", 1.0)),
-		"frames": maxi(frames, 1),
-		"frame": _as_int(graphics.get("frame", 0)),
-		"anim_start": _as_int(graphics.get("animation_moving_start", 0)),
-		"anim_end": _as_int(graphics.get("animation_moving_end", maxi(frames - 1, 0))),
-		"anim_speed": _as_float(graphics.get("animation_moving_speed", 8.0)),
+		"image": image_path,
+		"image_back": _resolve_path(dir, graphics.get("image_back", "")),
+		"image_wreak": _resolve_path(dir, graphics.get("image_wreak", graphics.get("imageWreck", ""))),
+		"image_scale": image_scale,
+		"frames": frames,
+		"frame": clampi(default_frame, 0, frames - 1),
+		"idle_start": clampi(idle_start, 0, frames - 1),
+		"idle_end": clampi(idle_end, 0, frames - 1),
+		"idle_speed": idle_speed,
+		"idle_pingpong": idle_pingpong,
+		"anim_start": clampi(moving_start, 0, frames - 1),
+		"anim_end": clampi(moving_end, 0, frames - 1),
+		"anim_speed": moving_speed,
 		"offset": Vector2(
-			_as_float(graphics.get("offsetX", 0.0)),
-			_as_float(graphics.get("offsetY", 0.0))
+			_as_float(graphics.get("image_offsetX", graphics.get("offsetX", 0.0))),
+			_as_float(graphics.get("image_offsetY", graphics.get("offsetY", 0.0)))
+		),
+		"shadow_mode": shadow_mode,
+		"shadow_image": shadow_path,
+		"shadow_offset": Vector2(
+			_as_float(graphics.get("shadowOffsetX", 0.0)),
+			_as_float(graphics.get("shadowOffsetY", 0.0))
 		),
 		"image_top": _resolve_path(dir, graphics.get("image_top", graphics.get("imageTop", ""))),
 		"top_scale": _as_float(graphics.get("topImageScale", 1.0)),
@@ -1274,13 +1338,13 @@ func get_graphics(unit_id: String) -> Dictionary:
 			_as_float(graphics.get("topOffsetX", 0.0)),
 			_as_float(graphics.get("topOffsetY", 0.0))
 		),
-		"image_turret": _resolve_path(dir, graphics.get("image_turret", graphics.get("imageTurret", ""))),
-		"turret_scale": _as_float(graphics.get("turretImageScale", 1.0)),
+		"image_turret": default_turret_path,
+		"turret_scale": turret_default_scale,
 		"turret_offset": Vector2(
-			_as_float(graphics.get("turretOffsetX", turret.get("x", 0.0))),
-			_as_float(graphics.get("turretOffsetY", turret.get("y", 0.0)))
+			_as_float(graphics.get("turretOffsetX", legacy_turret.get("x", 0.0))),
+			_as_float(graphics.get("turretOffsetY", legacy_turret.get("y", 0.0)))
 		),
-		"muzzle_offset": Vector2(muzzle_x, muzzle_y),
+		"muzzle_offset": Vector2(legacy_muzzle_x, legacy_muzzle_y),
 		"radius": float(data.get("radius", 18.0)),
 		"health_bar_offset_y": float(data.get("health_bar_offset_y", 34.0)),
 		"build_beam": _resolve_path(dir, graphics.get("buildBeam", "")),
@@ -1289,79 +1353,353 @@ func get_graphics(unit_id: String) -> Dictionary:
 	}
 
 
-func get_turret(unit_id: String) -> Dictionary:
+func _compute_turret_scale(path: String, target_width: float, multiplier: float) -> float:
+	if target_width <= 0.0 or path.is_empty():
+		return multiplier
+	var tex := get_texture(path)
+	if tex == null or tex.get_width() <= 0:
+		return multiplier
+	return (target_width / float(tex.get_width())) * multiplier
+
+
+func get_turrets(unit_id: String) -> Array:
+	if _turret_cache.has(unit_id):
+		return _turret_cache[unit_id].duplicate(true)
 	var data: Dictionary = _units.get(unit_id, {})
 	if data.is_empty():
-		return {}
+		return []
 	var sections: Dictionary = data.get("__sections", {})
 	var attack: Dictionary = sections.get("attack", {})
-	var turret: Dictionary = sections.get("turret_1", sections.get("turret", {}))
-	var projectile: Dictionary = sections.get("projectile_1", sections.get("projectile", {}))
+	var graphics: Dictionary = sections.get("graphics", {})
 	var dir := str(data.get("__dir", ""))
+	var graphics_info := get_graphics(unit_id)
 
+	var default_turret_image := str(graphics_info.get("image_turret", ""))
+	var turret_target_width := _as_float(graphics.get("scaleTurretImagesTo", 0.0))
+	var turret_scale_multiplier := _as_float(graphics.get("turretImageScale", 1.0))
+	var default_turret_scale := float(graphics_info.get("turret_scale", 1.0))
+
+	var projectile_keys: Array = []
+	for k in sections.keys():
+		if str(k) == "projectile" or str(k).begins_with("projectile_"):
+			projectile_keys.append(str(k))
+
+	var turret_keys: Array = []
+	for k in sections.keys():
+		var ks := str(k)
+		if ks == "turret" or ks.begins_with("turret_"):
+			turret_keys.append(ks)
+
+	var result: Array = []
+	for key in turret_keys:
+		var sec: Dictionary = sections[key]
+		if not (sec is Dictionary):
+			continue
+		var img_raw := str(sec.get("image", "")).strip_edges()
+		var image_path := default_turret_image
+		if sec.has("image") and not img_raw.is_empty() and img_raw.to_upper() != "NONE":
+			image_path = _resolve_path(dir, img_raw)
+		var image_scale := default_turret_scale
+		if sec.has("image") and image_path != default_turret_image:
+			image_scale = _compute_turret_scale(
+				image_path, turret_target_width, turret_scale_multiplier
+			)
+		if not sec.has("image") and not default_turret_image.is_empty():
+			image_scale = default_turret_scale
+
+		var can_shoot := true
+		if sec.has("canShoot"):
+			can_shoot = _as_bool(sec.get("canShoot"))
+		elif sec.has("canAttack"):
+			can_shoot = _as_bool(sec.get("canAttack"))
+		if not sec.has("canShoot") and not sec.has("canAttack") and sec.has("isMainNanoTurret") \
+			and _as_bool(sec.get("isMainNanoTurret")):
+			can_shoot = false
+
+		var rotation_speed := 4.0
+		if sec.has("rotationSpeed"):
+			rotation_speed = _as_float(sec.get("rotationSpeed"))
+		elif sec.has("turnSpeed"):
+			rotation_speed = deg_to_rad(_as_float(sec.get("turnSpeed")) * 60.0)
+		elif attack.has("turretTurnSpeed"):
+			rotation_speed = deg_to_rad(_as_float(attack.get("turretTurnSpeed")) * 60.0)
+
+		var fire_interval := float(data.get("attack_cooldown", 1.0))
+		if sec.has("fireInterval"):
+			fire_interval = _as_float(sec.get("fireInterval"))
+		elif sec.has("delay"):
+			fire_interval = _as_float(sec.get("delay")) / 60.0
+		elif attack.has("attackCooldown"):
+			fire_interval = _as_float(attack.get("attackCooldown"))
+		elif attack.has("shootDelay"):
+			fire_interval = _as_float(attack.get("shootDelay")) / 60.0
+		fire_interval = maxf(fire_interval, 0.01)
+
+		var base_range := float(data.get("attack_range", 300.0))
+		if attack.has("attackRange") or attack.has("maxAttackRange"):
+			base_range = _as_float(attack.get("attackRange", attack.get("maxAttackRange", base_range)))
+		if sec.has("attackRange"):
+			base_range = _as_float(sec.get("attackRange"))
+		var limit_range := _as_float(sec.get("limitingRange", 0.0))
+		if limit_range > 0.0:
+			if base_range <= 0.0 or limit_range < base_range:
+				base_range = limit_range
+		var min_range := _as_float(sec.get("limitingMinRange", 0.0))
+
+		var angle_limited := _as_bool(sec.get("angleLimited", false))
+		var min_angle := _as_float(sec.get("minAngle", -180.0))
+		var max_angle := _as_float(sec.get("maxAngle", 180.0))
+		if sec.has("limitingAngle"):
+			angle_limited = true
+			var limit_angle := absf(_as_float(sec.get("limitingAngle")))
+			min_angle = -limit_angle
+			max_angle = limit_angle
+
+		var warmup_time := 0.15
+		if sec.has("warmupTime"):
+			warmup_time = _as_float(sec.get("warmupTime"))
+		elif sec.has("warmup"):
+			warmup_time = _parse_seconds_or_frames(sec.get("warmup"), 0.15)
+
+		var recoil_max := _as_float(sec.get("recoilMaxDistance", 0.0))
+		var recoil_back_speed := _as_float(sec.get("recoilBackSpeed", 0.0))
+		var recoil_recover_speed := _as_float(sec.get("recoilRecoverSpeed", 0.0))
+		if recoil_max <= 0.0 and sec.has("recoilOffset"):
+			recoil_max = absf(_as_float(sec.get("recoilOffset")))
+			var out_time := maxf(_as_float(sec.get("recoilOutTime", 5.0)) / 60.0, 0.01)
+			var return_time := maxf(_as_float(sec.get("recoilReturnTime", 10.0)) / 60.0, 0.01)
+			recoil_back_speed = recoil_max / out_time
+			recoil_recover_speed = recoil_max / return_time
+		if recoil_max > 0.0 and recoil_back_speed <= 0.0:
+			recoil_back_speed = 80.0
+		if recoil_max > 0.0 and recoil_recover_speed <= 0.0:
+			recoil_recover_speed = 50.0
+
+		var muzzle_pos: Vector2 = graphics_info.get("muzzle_offset", Vector2(0.0, -20.0))
+		if sec.has("barrelX") or sec.has("barrelY") or sec.has("size"):
+			var bx := _as_float(sec.get("barrelX", 0.0))
+			var by := _as_float(sec.get("barrelY", sec.get("size", 20.0)))
+			muzzle_pos = Vector2(bx, -by)
+
+		var proj_raw := str(sec.get("projectile", "")).strip_edges()
+		var projectile_key := _resolve_projectile_key(proj_raw, projectile_keys)
+		var projectile_section: Dictionary = {}
+		if not projectile_key.is_empty():
+			projectile_section = sections.get(projectile_key, {})
+		var projectile_data := _build_projectile_config(
+			projectile_section, attack, data, dir, projectile_key
+		)
+
+		var attack_air := _as_bool(sec.get(
+			"canAttackFlyingUnits", attack.get("canAttackFlyingUnits", data.get("can_attack_air", false))
+		))
+		var attack_land := _as_bool(sec.get(
+			"canAttackLandUnits", attack.get("canAttackLandUnits", data.get("can_attack_land", true))
+		))
+		var attack_water := _as_bool(sec.get(
+			"canAttackUnderwaterUnits", attack.get(
+				"canAttackUnderwaterUnits", data.get("can_attack_water", false)
+			)
+		))
+		var invisible := _as_bool(sec.get("invisible", false))
+		if sec.has("canShoot") and not _as_bool(sec.get("canShoot")):
+			invisible = invisible or not sec.has("image")
+
+		result.append({
+			"id": key,
+			"x": _as_float(sec.get("x", graphics_info.get("turret_offset", Vector2.ZERO).x)),
+			"y": _as_float(sec.get("y", graphics_info.get("turret_offset", Vector2.ZERO).y)),
+			"can_shoot": can_shoot,
+			"invisible": invisible,
+			"slave": _as_bool(sec.get("slave", false)),
+			"attached_to": str(sec.get("attachedTo", "")).strip_edges(),
+			"image": image_path,
+			"image_scale": image_scale,
+			"image_offset": Vector2(
+				_as_float(sec.get("image_drawOffsetX", 0.0)),
+				_as_float(sec.get("image_drawOffsetY", 0.0))
+			),
+			"muzzle_offset": muzzle_pos,
+			"rotation_speed": rotation_speed,
+			"fire_interval": fire_interval,
+			"attack_range": base_range,
+			"min_range": min_range,
+			"angle_limited": angle_limited,
+			"min_angle_deg": min_angle,
+			"max_angle_deg": max_angle,
+			"warmup_time": warmup_time,
+			"recoil_max_distance": recoil_max,
+			"recoil_back_speed": recoil_back_speed,
+			"recoil_recover_speed": recoil_recover_speed,
+			"shoot_sound": str(sec.get("shootSound", sec.get("shoot_sound", ""))).strip_edges(),
+			"shoot_sound_vol": _as_float(sec.get("shoot_sound_vol", 0.0)),
+			"energy_usage": _as_float(sec.get("energyUsage", attack.get("energyUsage", 0.0))),
+			"resource_usage": _parse_resource_amounts(
+				sec.get("resourceUsage", attack.get("resourceUsage", ""))
+			),
+			"attack_air": attack_air,
+			"attack_land": attack_land,
+			"attack_water": attack_water,
+			"show_range": _as_bool(sec.get("showRangeUIGuide", true)),
+			"projectile": projectile_data,
+		})
+	_turret_cache[unit_id] = result.duplicate(true)
+	return result
+
+
+func _resolve_projectile_key(raw: String, projectile_keys: Array) -> String:
+	if projectile_keys.is_empty():
+		return ""
+	if raw.is_empty():
+		return str(projectile_keys[0])
+	var candidate := raw
+	if candidate == "projectile" or candidate.begins_with("projectile_"):
+		if candidate in projectile_keys:
+			return candidate
+	var prefixed := "projectile_" + raw
+	if prefixed in projectile_keys:
+		return prefixed
+	for key in projectile_keys:
+		var ks := str(key)
+		if ks == raw or ks.substr("projectile_".length()) == raw:
+			return ks
+	return str(projectile_keys[0])
+
+
+func _build_projectile_config(
+	projectile: Dictionary,
+	attack: Dictionary,
+	data: Dictionary,
+	dir: String,
+	projectile_key: String = ""
+) -> Dictionary:
+	var attack_damage := _as_float(attack.get("attackDamage", data.get("attack_damage", 10.0)))
+	var direct_damage := _as_float(projectile.get("directDamage", projectile.get("damage", attack_damage)))
+	var damage_value := _as_float(projectile.get("damage", direct_damage))
 	var flight_speed := _as_float(projectile.get("flightSpeed", 0.0))
 	if flight_speed <= 0.0:
-		# Original INI uses per-frame speed; 60 logic frames per second.
 		flight_speed = _as_float(projectile.get("speed", 15.0)) * 60.0
-
+	var target_speed := _as_float(projectile.get("targetSpeed", 0.0)) * 60.0
+	var target_accel := _as_float(projectile.get("targetSpeedAcceleration", 0.0)) * 60.0
 	var lifetime := _as_float(projectile.get("lifetime", -1.0))
 	if lifetime < 0.0:
 		if projectile.has("life"):
-			lifetime = _as_float(projectile.get("life")) / 60.0
+			lifetime = maxf(_as_float(projectile.get("life")) / 60.0, 0.05)
 		else:
 			lifetime = 2.0
+	var target_ground := _as_bool(projectile.get("targetGround", false))
+	var explode_on_expire := _as_bool(projectile.get(
+		"explodeOnExpire", projectile.get("explodeOnEndOfLife", false)
+	))
+	var homing_value := true
+	if projectile.has("homing"):
+		homing_value = _as_bool(projectile.get("homing"))
+	if target_ground:
+		homing_value = false
+	var image_scale := 1.0
+	if projectile.has("imageScale"):
+		image_scale = _as_float(projectile.get("imageScale", 1.0))
+	elif projectile.has("drawSize"):
+		image_scale = _as_float(projectile.get("drawSize", 1.0))
+	var trail_enabled := false
+	if projectile.has("trailEffect"):
+		var trail_raw := str(projectile.get("trailEffect")).strip_edges().to_lower()
+		trail_enabled = not (trail_raw in ["false", "none", "0", ""])
+	elif projectile.has("trailFrequency"):
+		trail_enabled = true
+	var trail_frequency := _as_float(projectile.get(
+		"trailFrequency", projectile.get("trailEffectRate", 18.0)
+	))
+	if trail_frequency <= 0.0:
+		trail_frequency = 18.0
 
-	var fire_interval := _as_float(turret.get("fireInterval", -1.0))
-	if fire_interval < 0.0:
-		if attack.has("shootDelay"):
-			fire_interval = _as_float(attack.get("shootDelay")) / 60.0
+	var mutators: Array = []
+	for k in projectile.keys():
+		var ks := str(k)
+		var kl := ks.to_lower()
+		var require_tags := true
+		var prefix := ""
+		if kl.ends_with("_ifunitwithtags"):
+			prefix = ks.substr(0, ks.length() - "_ifunitwithtags".length())
+			require_tags = true
+		elif kl.ends_with("_ifunitwithouttags"):
+			prefix = ks.substr(0, ks.length() - "_ifunitwithouttags".length())
+			require_tags = false
 		else:
-			fire_interval = _as_float(attack.get("attackCooldown", 1.0))
-
-	var attack_range := _as_float(turret.get("attackRange", -1.0))
-	if attack_range < 0.0:
-		attack_range = _as_float(attack.get(
-			"attackRange", attack.get("maxAttackRange", 300.0)
-		))
-
-	var projectile_data := {
-		"flight_speed": flight_speed,
-		"damage": _as_float(projectile.get("damage", attack.get("attackDamage", 10.0))),
-		"lifetime": lifetime,
-		"explode_on_expire": _as_bool(
-			projectile.get("explodeOnExpire", projectile.get("explodeOnEndOfLife", false))
-		),
-		"direct_damage": _as_float(
-			projectile.get("directDamage", attack.get("attackDamage", 10.0))
-		),
-		"area_damage": _as_float(projectile.get("areaDamage", 0.0)),
-		"area_radius": _as_float(projectile.get("areaRadius", 0.0)),
-		"homing": _as_bool(projectile.get("homing", true)),
-		"trail_frequency": _as_float(projectile.get("trailFrequency", 18.0)),
-		"image": _resolve_path(dir, projectile.get("image", "")),
-		"image_scale": _as_float(projectile.get("imageScale", 1.0)),
-	}
+			continue
+		var direct_mult := 1.0
+		var area_mult := 1.0
+		for k2 in projectile.keys():
+			var k2l := str(k2).to_lower()
+			if k2l == (prefix + "_directDamageMultiplier").to_lower():
+				direct_mult = _as_float(projectile[k2])
+			elif k2l == (prefix + "_areaDamageMultiplier").to_lower():
+				area_mult = _as_float(projectile[k2])
+		mutators.append({
+			"tags": _split_list(projectile[k]),
+			"require_tags": require_tags,
+			"direct_multiplier": direct_mult,
+			"area_multiplier": area_mult,
+		})
 
 	return {
-		"rotation_speed": _as_float(turret.get(
-			"rotationSpeed", attack.get("turretTurnSpeed", 4.0)
-		)),
-		"fire_interval": fire_interval,
-		"attack_range": attack_range,
-		"angle_limited": _as_bool(turret.get("angleLimited", false)),
-		"min_angle_deg": _as_float(turret.get("minAngle", -180.0)),
-		"max_angle_deg": _as_float(turret.get("maxAngle", 180.0)),
-		"warmup_time": _as_float(turret.get("warmupTime", 0.15)),
-		"recoil_max_distance": _as_float(turret.get("recoilMaxDistance", 0.0)),
-		"recoil_back_speed": _as_float(turret.get("recoilBackSpeed", 80.0)),
-		"recoil_recover_speed": _as_float(turret.get("recoilRecoverSpeed", 50.0)),
-		"shoot_sound": _resolve_path(dir, turret.get("shootSound", turret.get("shoot_sound", ""))),
-		"energy_usage": _as_float(turret.get("energyUsage", attack.get("energyUsage", 0.0))),
-		"resource_usage": _parse_resource_amounts(
-			turret.get("resourceUsage", attack.get("resourceUsage", ""))
-		),
-		"projectile": projectile_data,
+		"key": projectile_key,
+		"flight_speed": maxf(flight_speed, 1.0),
+		"target_speed": target_speed,
+		"target_speed_acceleration": maxf(target_accel, 0.0),
+		"damage": damage_value,
+		"direct_damage": direct_damage,
+		"lifetime": maxf(lifetime, 0.05),
+		"explode_on_expire": explode_on_expire,
+		"area_damage": _as_float(projectile.get("areaDamage", 0.0)),
+		"area_radius": _as_float(projectile.get("areaRadius", 0.0)),
+		"area_damage_no_falloff": _as_bool(projectile.get("areaDamageNoFalloff", false)),
+		"area_radius_from_edge": _as_bool(projectile.get("areaRadiusFromEdge", false)),
+		"area_ignore_units_closer_than": _as_float(projectile.get("areaIgnoreUnitsCloserThan", 0.0)),
+		"homing": homing_value,
+		"target_ground": target_ground,
+		"instant": _as_bool(projectile.get("instant", false)),
+		"trail_enabled": trail_enabled,
+		"trail_frequency": trail_frequency,
+		"color": _parse_color(projectile.get("color", ""), Color(1.0, 0.85, 0.55, 1.0)),
+		"light_color": _parse_color(projectile.get("lightColor", ""), Color(1.0, 0.8, 0.4, 1.0)),
+		"light_size": _as_float(projectile.get("lightSize", 0.0)),
+		"draw_size": _as_float(projectile.get("drawSize", 1.0)),
+		"invisible": _as_bool(projectile.get("invisible", false)),
+		"image": _resolve_path(dir, projectile.get("image", "")),
+		"image_scale": image_scale,
+		"building_damage_multiplier": _as_float(projectile.get("buildingDamageMultiplier", 1.0)),
+		"shield_damage_multiplier": _as_float(projectile.get("shieldDamageMultiplier", 1.0)),
+		"shield_deflection_multiplier": _as_float(projectile.get("shieldDefectionMultiplier", 1.0)),
+		"hull_damage_multiplier": _as_float(projectile.get("hullDamageMultiplier", 1.0)),
+		"armour_ignore_amount": _as_float(projectile.get("armourIgnoreAmount", 0.0)),
+		"friendly_fire": str(projectile.get("friendlyFire", "false")).strip_edges().to_lower(),
+		"push_force": _as_float(projectile.get("pushForce", 0.0)),
+		"push_velocity": _as_float(projectile.get("pushVelocity", 0.0)),
+		"target_ground_spread": _as_float(projectile.get("targetGroundSpread", 0.0)),
+		"speed_spread": _as_float(projectile.get("speedSpread", 0.0)),
+		"turn_speed": _as_float(projectile.get("turnSpeed", 0.0)),
+		"mutators": mutators,
 	}
+
+
+func _parse_seconds_or_frames(value, default_value: float = 0.0) -> float:
+	var text := str(value).strip_edges().to_lower()
+	if text.is_empty():
+		return default_value
+	if text.ends_with("s"):
+		return _as_float(text.substr(0, text.length() - 1))
+	return _as_float(text) / 60.0
+
+
+func get_turret(unit_id: String) -> Dictionary:
+	var turrets := get_turrets(unit_id)
+	if turrets.is_empty():
+		return {}
+	for turret in turrets:
+		if bool(turret.get("can_shoot", true)) and not bool(turret.get("invisible", false)):
+			return turret
+	return turrets[0]
 
 
 func get_projectile_image(unit_id: String) -> Texture2D:
@@ -1708,6 +2046,22 @@ func _parse_color(value, fallback: Color) -> Color:
 	var text := str(value).strip_edges()
 	if text.is_empty():
 		return fallback
+	var lower := text.to_lower()
+	match lower:
+		"red":
+			return Color(1.0, 0.15, 0.1, 1.0)
+		"yellow":
+			return Color(1.0, 0.9, 0.2, 1.0)
+		"orange":
+			return Color(1.0, 0.55, 0.15, 1.0)
+		"white":
+			return Color(1.0, 1.0, 1.0, 1.0)
+		"green":
+			return Color(0.2, 1.0, 0.3, 1.0)
+		"blue":
+			return Color(0.2, 0.5, 1.0, 1.0)
+		"black":
+			return Color(0.05, 0.05, 0.05, 1.0)
 	if text.begins_with("#"):
 		text = text.substr(1)
 	if text.is_valid_hex_number():

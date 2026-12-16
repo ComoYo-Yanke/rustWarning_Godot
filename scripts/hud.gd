@@ -412,7 +412,7 @@ func _build_unit_stat_rows(unit) -> Array:
 	var data := UnitDB.get_data(unit_id)
 	var graphics := UnitDB.get_graphics(unit_id)
 	var is_building := bool(unit.get("is_building"))
-	var can_attack := bool(unit.get("can_attack")) and not is_building
+	var can_attack := bool(unit.get("can_attack")) and float(unit.get_effective_attack_range()) > 0.0
 	var team := int(unit.get("team"))
 
 	var id_text := unit_id
@@ -476,6 +476,13 @@ func _build_unit_stat_rows(unit) -> Array:
 			_fmt_number(float(unit.get_effective_attack_damage())),
 			_fmt_number(float(unit.get_effective_attack_range()))
 		]])
+		if unit.has_method("get_turret_ranges"):
+			var ranges = unit.call("get_turret_ranges")
+			if ranges is Array and ranges.size() > 1:
+				var parts: Array = []
+				for r in ranges:
+					parts.append(_fmt_number(float(r)))
+				rows.append(["全部射程", _join_names(parts, " / ")])
 		var interval := float(unit.get_attack_interval())
 		var cooldown_left := float(unit.get_attack_cooldown_left())
 		var reload_text := "就绪" if cooldown_left <= 0.001 \
